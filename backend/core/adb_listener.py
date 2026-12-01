@@ -509,7 +509,7 @@ class ADBListenerManager:
                 events.append(f'ADB 连接未成功：{connect_output or "无输出"}，继续普通 Socket 握手')
                 return self._result(False, events, skipped=True)
             connection_type = connection_type or 'wireless'
-        events.append(f'ADB 已连接：{serial}')
+            events.append(f'ADB 已连接：{serial}')
 
         use_root, root_failure = self._acquire_root(adb, serial, events)
         if not use_root and target_port < 1024:
@@ -638,14 +638,88 @@ class ADBListenerManager:
         result['status'] = self._status()
         return result
 
+    def _reuse_ready_listener(self, target_ip, target_port, serial, source_ip):
+        """同设备同端口只做 LISTEN 复核和防火墙准备，不重复提权或启动进程。"""
+        info = self._listener_info
+        if not (
+            self.listener_active and info
+            and info.get('serial') == serial
+            and info.get('target_port') == target_port
+        ):
+            return None
+        adb = shutil.which('adb')
+        if not adb:
+            return None
+
+        use_root = bool(info.get('use_root', serial in self._root_methods))
+        try:
+            listening = self._shell(
+                adb, serial, self._listen_check_command(target_port), root=use_root
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if listening.returncode != 0:
+            return None
+
+        identity = (
+            f'，PID={info["listener_pid"]}' if info.get('listener_pid') else ''
+        )
+        events = [
+            f'复用当前 ADB 监听：{target_ip}:{target_port}{identity}，'
+            '跳过重复 adb root 和监听启动'
+        ]
+        if use_root and source_ip:
+            firewall_ready, added_rules = self._ensure_handshake_firewall(
+                adb, serial, target_ip, target_port, source_ip, use_root, events
+            )
+            if not firewall_ready:
+                # 防火墙准备失败不接管或清理已经可用的监听器。
+                return self._result(
+                    False, events, skipped=False, serial=serial, status=self._status()
+                )
+        elif source_ip:
+            added_rules = []
+            events.append('目标机无 root 权限，无法自动配置防火墙，继续普通 Socket 握手')
+        else:
+            added_rules = []
+
+        # 保留本工具此前添加且仍需负责回收的规则，避免重复握手丢失所有权。
+        firewall_rules = []
+        seen = set()
+        for rule in list(info.get('firewall_rules') or []) + added_rules:
+            key = (rule.get('chain'), rule.get('spec'))
+            if key not in seen:
+                seen.add(key)
+                firewall_rules.append(rule)
+        result = self._result(
+            True,
+            events,
+            skipped=False,
+            created=bool(info.get('created')),
+            listener_pid=info.get('listener_pid'),
+            serial=serial,
+            target_port=target_port,
+            use_root=use_root,
+            firewall_rules=firewall_rules,
+        )
+        self._listener_info = result
+        self.listener_port = target_port
+        result['status'] = self._status()
+        return result
+
     def prepare_for_handshake(self, target_ip, target_port, source_ip=None):
-        """一键握手复用已连接的 ADB，并传入由页面网卡解析出的 PC 源地址。"""
+        """一键握手优先复用有效监听；失效或参数变化时才完整准备。"""
         if not self.active_serial:
             return None
         if self.target_ip and self.target_ip != target_ip:
             return self._result(False, [
                 f'ADB 设备地址 {self.target_ip} 与 Socket 目标 {target_ip} 不一致，请重新选择连接'
             ], serial=self.active_serial, status=self._status())
+        reused = self._reuse_ready_listener(
+            target_ip, target_port, self.active_serial, source_ip
+        )
+        if reused is not None:
+            return reused
         return self.ensure_listener(
             target_ip, target_port,
             serial=self.active_serial,

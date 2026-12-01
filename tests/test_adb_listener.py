@@ -500,3 +500,104 @@ def test_firewall_only_preparation_is_attached_and_cleaned_on_close():
 
     assert closed.get_json()['adb_listener_cleaned'] is True
     cleanup.assert_called_once_with(listener_info)
+
+
+def _ready_manager(created=True, target_port=80):
+    manager = ADBListenerManager()
+    manager.active_serial = 'b30bef99'
+    manager.target_ip = '172.23.200.194'
+    manager.connection_type = 'wired'
+    manager.listener_active = True
+    manager.listener_port = target_port
+    manager._root_methods['b30bef99'] = 'adb_root'
+    manager._listener_info = {
+        'success': True,
+        'created': created,
+        'listener_pid': 16234 if created else None,
+        'serial': 'b30bef99',
+        'target_port': target_port,
+        'use_root': True,
+        'firewall_rules': [],
+    }
+    return manager
+
+
+def test_handshake_reuses_ready_listener_without_root_or_nc_restart():
+    manager = _ready_manager()
+    with patch('backend.core.adb_listener.shutil.which', return_value='/usr/bin/adb'), \
+         patch.object(manager, '_acquire_root') as acquire_root, \
+         patch.object(manager, '_shell', return_value=_completed()) as shell:
+        result = manager.prepare_for_handshake('172.23.200.194', 80)
+
+    assert result['success'] is True
+    assert result['created'] is True
+    assert result['listener_pid'] == 16234
+    acquire_root.assert_not_called()
+    shell.assert_called_once()
+    assert shell.call_args.args[2].startswith('if command -v ss')
+    assert '跳过重复 adb root 和监听启动' in result['events'][0]
+
+
+def test_handshake_reuse_only_adds_dynamic_firewall_rules():
+    manager = _ready_manager(created=False)
+    device = _FakeFirewallDevice()
+    with patch('backend.core.adb_listener.shutil.which', return_value='/usr/bin/adb'), \
+         patch.object(manager, '_acquire_root') as acquire_root, \
+         patch.object(manager, '_shell', side_effect=device):
+        result = manager.prepare_for_handshake(
+            '172.23.200.194', 80, source_ip='172.23.205.20'
+        )
+
+    assert result['success'] is True
+    assert result['created'] is False
+    assert len(result['firewall_rules']) == 2
+    acquire_root.assert_not_called()
+    assert not any('nc -l' in command for command in device.commands)
+    assert any(command.startswith('iptables -I SECURITY_INPUTCHECK 1 ')
+               for command in device.commands)
+    assert any(command.startswith('iptables -I OUTPUT 1 ')
+               for command in device.commands)
+
+
+def test_stale_listener_falls_back_to_full_preparation():
+    manager = _ready_manager()
+    expected = {'success': True, 'created': True, 'events': ['重新准备完成']}
+    with patch('backend.core.adb_listener.shutil.which', return_value='/usr/bin/adb'), \
+         patch.object(manager, '_shell', return_value=_completed(returncode=1)), \
+         patch.object(manager, 'ensure_listener', return_value=expected) as ensure:
+        result = manager.prepare_for_handshake(
+            '172.23.200.194', 80, source_ip='172.23.205.20'
+        )
+
+    assert result is expected
+    ensure.assert_called_once_with(
+        '172.23.200.194', 80,
+        serial='b30bef99', connection_type='wired',
+        source_ip='172.23.205.20',
+    )
+
+
+def test_target_port_change_bypasses_listener_fast_path():
+    manager = _ready_manager(target_port=8080)
+    expected = {'success': True, 'created': False, 'events': ['新端口准备完成']}
+    with patch.object(manager, '_shell') as shell, \
+         patch.object(manager, 'ensure_listener', return_value=expected) as ensure:
+        result = manager.prepare_for_handshake('172.23.200.194', 80)
+
+    assert result is expected
+    shell.assert_not_called()
+    ensure.assert_called_once()
+
+
+def test_existing_adb_connection_does_not_log_connected_twice():
+    manager = ADBListenerManager()
+    with patch('backend.core.adb_listener.shutil.which', return_value='/usr/bin/adb'), \
+         patch.object(manager, '_acquire_root', return_value=(True, None)), \
+         patch.object(manager, '_shell', return_value=_completed()):
+        result = manager.ensure_listener(
+            '172.23.200.194', 80,
+            serial='b30bef99', connection_type='wired',
+        )
+
+    assert result['success'] is True
+    assert not any(event.startswith('ADB 已连接：') for event in result['events'])

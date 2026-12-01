@@ -577,10 +577,13 @@ class ADBListenerManager:
             result['status'] = self._status()
             return result
 
-        log_path = f'/tmp/protocol-tester-{target_port}.log'
-        # 与已验证的手工 nc 命令保持一致；仅重定向并后台化，不依赖 nohup。
+        log_dir = '/data/local/tmp'
+        log_path = f'{log_dir}/protocol-tester-{target_port}.log'
+        # Android 目标机可能没有 /tmp；重定向失败会让 nc 在执行前直接退出。
         start_command = (
-            "if command -v nc >/dev/null 2>&1; then "
+            f"if [ ! -d {log_dir} ] || [ ! -w {log_dir} ]; then "
+            f"echo 'log directory unavailable: {log_dir}' >&2; exit 126; "
+            "elif command -v nc >/dev/null 2>&1; then "
             f"nc -l -p {target_port} >{log_path} 2>&1 </dev/null & echo $!; "
             "elif command -v python3 >/dev/null 2>&1; then "
             f"python3 -m http.server {target_port} --bind 0.0.0.0 >{log_path} 2>&1 </dev/null & echo $!; "

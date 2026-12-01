@@ -65,6 +65,10 @@ def test_start_nc_listener_and_confirm_listen():
     start_command = run.call_args_list[5].args[0][-1]
     assert 'nc -l -p 80' in start_command
     assert 'nohup' not in start_command
+    assert '>/data/local/tmp/protocol-tester-80.log' in start_command
+    assert '>/tmp/' not in start_command
+    assert '[ ! -d /data/local/tmp ]' in start_command
+    assert '[ ! -w /data/local/tmp ]' in start_command
 
 
 def test_existing_manual_listener_proceeds_to_handshake_without_cleanup():
@@ -601,3 +605,27 @@ def test_existing_adb_connection_does_not_log_connected_twice():
 
     assert result['success'] is True
     assert not any(event.startswith('ADB 已连接：') for event in result['events'])
+
+
+def test_unwritable_log_directory_fails_before_starting_nc():
+    manager = ADBListenerManager()
+    responses = [
+        _completed(stdout='connected to 10.219.115.83:5555'),
+        _completed(stdout='restarting adbd as root'),
+        _completed(),
+        _completed(stdout='uid=0(root) gid=0(root)'),
+        _completed(returncode=1),
+        _completed(
+            returncode=126,
+            stderr='log directory unavailable: /data/local/tmp',
+        ),
+    ]
+    with patch('backend.core.adb_listener.shutil.which', return_value='/usr/bin/adb'), \
+         patch('backend.core.adb_listener.subprocess.run', side_effect=responses) as run:
+        result = manager.ensure_listener('10.219.115.83', 80)
+
+    assert result['success'] is False
+    assert result['created'] is False
+    assert 'log directory unavailable: /data/local/tmp' in result['events'][-1]
+    start_command = run.call_args_list[-1].args[0][-1]
+    assert 'exit 126' in start_command

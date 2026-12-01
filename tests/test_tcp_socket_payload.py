@@ -4,11 +4,13 @@
 import json
 import socket
 import threading
-from unittest.mock import Mock, patch
+from types import SimpleNamespace
+from unittest.mock import Mock, call, patch
 
 import pytest
 
 from app import app, init_app, limiter
+from backend.core.tcp_manager import TCPConnectionManager
 from routes.tcp_routes import _decode_socket_payload
 
 
@@ -147,6 +149,30 @@ def test_established_socket_sends_only_payload_not_tcp_header(client):
     client.post('/api/tcp/close', data=json.dumps({
         'conn_id': handshake_body['conn_id'],
     }), content_type='application/json')
+
+
+def test_handshake_binds_selected_nic_before_connecting():
+    manager = TCPConnectionManager()
+    sock = Mock()
+    interface_address = SimpleNamespace(
+        family=socket.AF_INET,
+        address='172.23.200.193',
+    )
+    with patch('backend.core.tcp_manager.socket.socket', return_value=sock), \
+         patch('psutil.net_if_addrs', return_value={'以太网': [interface_address]}), \
+         patch('backend.core.tcp_manager.threading.Thread') as thread:
+        result = manager.one_click_handshake(
+            '172.23.200.194', 80,
+            mode='socket', interface='以太网',
+        )
+
+    assert result['success'] is True
+    sock.bind.assert_called_once_with(('172.23.200.193', 0))
+    sock.connect.assert_called_once_with(('172.23.200.194', 80))
+    bind_index = sock.method_calls.index(call.bind(('172.23.200.193', 0)))
+    connect_index = sock.method_calls.index(call.connect(('172.23.200.194', 80)))
+    assert bind_index < connect_index
+    thread.assert_called_once()
 
 
 def test_direct_socket_accepts_frontend_interval_ms(client):

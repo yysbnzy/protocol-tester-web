@@ -55,13 +55,75 @@ def test_start_nc_listener_and_confirm_listen():
         _completed(returncode=0),
     ]
     with patch('backend.core.adb_listener.shutil.which', return_value='/usr/bin/adb'), \
-         patch('backend.core.adb_listener.subprocess.run', side_effect=responses), \
+         patch('backend.core.adb_listener.subprocess.run', side_effect=responses) as run, \
          patch('backend.core.adb_listener.time.sleep'):
         result = manager.ensure_listener('10.219.115.83', 80)
     assert result['success'] is True
     assert result['created'] is True
     assert result['listener_pid'] == 4321
     assert result['serial'] == '10.219.115.83:5555'
+    start_command = run.call_args_list[5].args[0][-1]
+    assert 'nc -l -p 80' in start_command
+    assert 'nohup' not in start_command
+
+
+def test_existing_manual_listener_proceeds_to_handshake_without_cleanup():
+    app.config['TESTING'] = True
+    limiter.enabled = False
+    listener_info = {
+        'success': True,
+        'created': False,
+        'listener_pid': None,
+        'serial': '81814e81',
+        'events': ['目标端口 80 已有 TCP 监听，跳过临时服务，直接继续 Socket 握手'],
+    }
+    with app.test_client() as client, \
+         patch('routes.tcp_routes.adb_listener.prepare_for_handshake', return_value=listener_info), \
+         patch('routes.tcp_routes.adb_listener.cleanup_listener') as cleanup, \
+         patch('routes.tcp_routes.tcp_manager') as manager:
+        manager.one_click_handshake.return_value = {
+            'success': True,
+            'conn_id': 'sock123',
+            'message': '握手成功',
+            'state': 'ESTABLISHED',
+        }
+        response = client.post('/api/tcp/handshake', json={
+            'target_ip': '172.23.200.194',
+            'target_port': 80,
+            'mode': 'socket',
+        })
+
+    body = response.get_json()
+    assert body['success'] is True
+    assert '跳过临时服务' in body['preparation'][-1]
+    manager.one_click_handshake.assert_called_once_with(
+        '172.23.200.194', 80, 'socket',
+        interface=None, use_tls=False, verify_tls=False,
+    )
+    cleanup.assert_not_called()
+
+
+def test_listener_confirmation_retries_until_nc_enters_listen():
+    manager = ADBListenerManager()
+    responses = [
+        _completed(stdout='already connected to 10.219.115.83:5555'),
+        _completed(stdout='already running as root'),
+        _completed(),
+        _completed(stdout='uid=0(root) gid=0(root)'),
+        _completed(returncode=1),
+        _completed(stdout='4321\n'),
+        _completed(returncode=1),
+        _completed(returncode=1),
+        _completed(returncode=0),
+    ]
+    with patch('backend.core.adb_listener.shutil.which', return_value='/usr/bin/adb'), \
+         patch('backend.core.adb_listener.subprocess.run', side_effect=responses), \
+         patch('backend.core.adb_listener.time.sleep') as sleep:
+        result = manager.ensure_listener('10.219.115.83', 80)
+
+    assert result['success'] is True
+    assert result['created'] is True
+    assert sleep.call_count == 3
 
 
 def test_root_failure_does_not_start_listener():

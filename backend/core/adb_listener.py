@@ -406,7 +406,10 @@ class ADBListenerManager:
                     use_root=owned.get('use_root', use_root),
                 )
             else:
-                events.append(f'目标端口 {target_port} 已有 TCP 监听，不启动临时服务')
+                events.append(
+                    f'目标端口 {target_port} 已有 TCP 监听，'
+                    '跳过临时服务，直接继续 Socket 握手'
+                )
                 result = self._result(
                     True, events, skipped=False,
                     serial=serial, target_port=target_port,
@@ -419,11 +422,12 @@ class ADBListenerManager:
             return result
 
         log_path = f'/tmp/protocol-tester-{target_port}.log'
+        # 与已验证的手工 nc 命令保持一致；仅重定向并后台化，不依赖 nohup。
         start_command = (
             "if command -v nc >/dev/null 2>&1; then "
-            f"nohup nc -l -p {target_port} >{log_path} 2>&1 </dev/null & echo $!; "
+            f"nc -l -p {target_port} >{log_path} 2>&1 </dev/null & echo $!; "
             "elif command -v python3 >/dev/null 2>&1; then "
-            f"nohup python3 -m http.server {target_port} --bind 0.0.0.0 >{log_path} 2>&1 </dev/null & echo $!; "
+            f"python3 -m http.server {target_port} --bind 0.0.0.0 >{log_path} 2>&1 </dev/null & echo $!; "
             "else exit 127; fi"
         )
         started = self._shell(adb, serial, start_command, root=use_root)
@@ -435,11 +439,22 @@ class ADBListenerManager:
             return self._result(False, events, skipped=False, serial=serial, status=self._status())
 
         listener_pid = int(pid_match.group(1))
-        time.sleep(0.5)
-        confirmed = self._shell(adb, serial, check_command, root=use_root)
-        if confirmed.returncode != 0:
+        confirmed = None
+        for attempt in range(4):
+            time.sleep(0.5 if attempt == 0 else 0.25)
+            confirmed = self._shell(adb, serial, check_command, root=use_root)
+            if confirmed.returncode == 0:
+                break
+        if confirmed is None or confirmed.returncode != 0:
             self._shell(adb, serial, f'kill {listener_pid} 2>/dev/null || true', root=use_root)
-            events.append(f'临时进程 {listener_pid} 已启动，但端口 {target_port} 未进入 LISTEN')
+            detail_result = self._shell(
+                adb, serial, f'tail -n 5 {log_path} 2>/dev/null', root=use_root
+            )
+            detail = f'{detail_result.stdout}\n{detail_result.stderr}'.strip()
+            message = f'临时进程 {listener_pid} 已启动，但端口 {target_port} 未进入 LISTEN'
+            if detail:
+                message += f'；目标机日志：{detail}'
+            events.append(message)
             self.listener_active = False
             return self._result(False, events, skipped=False, serial=serial, status=self._status())
 

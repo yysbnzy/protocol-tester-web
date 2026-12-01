@@ -55,7 +55,7 @@ class TCPConnectionManager:
             target_port: 目标端口
             mode: 发送模式 - 'socket', 'simulate', 'raw', 'npcap'
             timeout: 超时时间（秒）
-            interface: 网卡接口（raw/npcap模式使用）
+            interface: 网卡接口（Socket 绑定其 IPv4；raw/npcap 用于发包）
             use_tls: Socket 模式下在 TCP 连接后执行真实 TLS 握手
             verify_tls: 是否校验服务端证书；台架自签名场景默认不校验
             
@@ -100,7 +100,7 @@ class TCPConnectionManager:
         # Socket 模式（默认）
         else:
             return self._handshake_socket(
-                target_ip, target_port, conn_id, timeout, use_tls, verify_tls
+                target_ip, target_port, conn_id, timeout, use_tls, verify_tls, interface
             )
 
     @staticmethod
@@ -134,13 +134,31 @@ class TCPConnectionManager:
             'certificate_verified': sock.context.verify_mode == ssl.CERT_REQUIRED,
         }
 
+    @staticmethod
+    def _interface_ipv4(interface):
+        """解析页面所选网卡的 IPv4，供 Socket 在 connect 前绑定源地址。"""
+        if not interface:
+            return None
+        import psutil
+        addresses = psutil.net_if_addrs().get(interface)
+        if addresses is None:
+            raise ValueError(f'所选网卡不存在：{interface}')
+        for address in addresses:
+            if address.family == socket.AF_INET:
+                return address.address
+        raise ValueError(f'所选网卡没有可用 IPv4 地址：{interface}')
+
     def _handshake_socket(self, target_ip, target_port, conn_id, timeout,
-                          use_tls=False, verify_tls=False):
-        """标准 Socket 握手；可选在 TCP 建立后执行真实 TLS 握手。"""
+                          use_tls=False, verify_tls=False, interface=None):
+        """标准 Socket 握手；可选绑定网卡并在 TCP 建立后执行真实 TLS 握手。"""
         sock = None
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.settimeout(timeout)
+            source_ip = self._interface_ipv4(interface)
+            if source_ip:
+                sock.bind((source_ip, 0))
+                self.log(f'[TCP-Socket] 已绑定所选网卡源地址 {source_ip}，网卡：{interface}')
 
             start_time = time.time()
             sock.connect((target_ip, target_port))

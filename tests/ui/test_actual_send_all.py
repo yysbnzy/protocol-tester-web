@@ -52,8 +52,8 @@ PROTOCOL_FIELDS = {
             "type": "8",
             "code": "0",
             "checksum": "0x0000",
-            "identifier": "1",
-            "sequence": "1",
+            "id": "1",
+            "seq": "1",
         },
         "illegal": {
             "type": "99",
@@ -145,12 +145,28 @@ PROTOCOL_FIELDS = {
 }
 
 
+def select_protocol_only(page, protocol):
+    """通过真实协议按钮整理协议栈，避免默认 ARP/IP 改变待测发送路径。"""
+    button = page.locator(f'[data-testid="protocol-btn-{protocol}"]')
+    if "active" not in (button.get_attribute("class") or "").split():
+        button.click()
+        page.wait_for_timeout(200)
+    for other in PROTOCOLS:
+        if other == protocol:
+            continue
+        other_button = page.locator(f'[data-testid="protocol-btn-{other}"]')
+        if "active" in (other_button.get_attribute("class") or "").split():
+            other_button.click()
+            page.wait_for_timeout(100)
+    page.wait_for_timeout(200)
+
+
 # ============ 通用辅助类 ============
 
 class ApiInterceptor:
     """拦截并记录 API 请求的上下文管理器"""
 
-    def __init__(self, page, url_pattern="/api/**"):
+    def __init__(self, page, url_pattern="**/api/**"):
         self.page = page
         self.url_pattern = url_pattern
         self.requests = []
@@ -347,7 +363,15 @@ class TestNicSelection:
         """UI-NIC-003: 网卡可以选择"""
         page.goto(app_url)
         page.wait_for_selector("body", timeout=10000)
-        page.wait_for_timeout(2000)
+        # 等待异步网卡请求完成，避免用固定两秒把慢响应误判为产品失败。
+        page.wait_for_function(
+            """() => {
+                const select = document.querySelector('[data-testid="nic-select"]');
+                return select && select.options.length > 0 &&
+                    !Array.from(select.options).every(option => option.textContent.includes('加载中'));
+            }""",
+            timeout=10000,
+        )
 
         nic_select = page.locator('[data-testid="nic-select"]')
         options = nic_select.locator("option").all()
@@ -392,7 +416,7 @@ class TestTCPSendActual:
         self._fill_tcp_fields(page)
         self._setup_target(page)
 
-        with ApiInterceptor(page, "/api/**") as interceptor:
+        with ApiInterceptor(page, "**/api/**") as interceptor:
             page.locator('[data-testid="send-btn"]').click()
             page.wait_for_timeout(1500)
 
@@ -428,7 +452,7 @@ class TestTCPSendActual:
         page.locator('[data-testid="send-interval"]').fill("0")
         page.wait_for_timeout(200)
 
-        with ApiInterceptor(page, "/api/**") as interceptor:
+        with ApiInterceptor(page, "**/api/**") as interceptor:
             page.locator('[data-testid="send-btn"]').click()
             page.wait_for_timeout(2500)
 
@@ -454,18 +478,19 @@ class TestTCPSendActual:
         page.locator('[data-testid="protocol-btn-TCP"]').click()
         page.wait_for_timeout(500)
 
-        # 填充非法值
+        # 先在字段选择中启用非法值，再填充并点击真正的发送按钮。
         illegal = PROTOCOL_FIELDS["TCP"]["illegal"]
         for field_id, value in illegal.items():
-            el = page.locator(f"#illegal-TCP-{field_id}")
-            if el.count() > 0:
-                el.fill(value)
-                page.wait_for_timeout(50)
+            field_btn = page.locator(f'[data-testid="field-btn-TCP-{field_id}"]')
+            expect(field_btn).to_have_count(1)
+            field_btn.click()
+            page.locator(f"#illegal-TCP-{field_id}").fill(value)
+            page.wait_for_timeout(50)
 
         self._setup_target(page)
 
-        with ApiInterceptor(page, "/api/**") as interceptor:
-            page.locator('[data-testid="legal-send-btn"]').click()
+        with ApiInterceptor(page, "**/api/**") as interceptor:
+            page.locator('[data-testid="send-btn"]').click()
             page.wait_for_timeout(1500)
 
             # 畸形报文可能通过 assemble 或直接发送
@@ -490,7 +515,7 @@ class TestTCPSendActual:
         self._fill_tcp_fields(page)
 
         # 触发组装（可能通过预览按钮或发送按钮）
-        with ApiInterceptor(page, "/api/**") as interceptor:
+        with ApiInterceptor(page, "**/api/**") as interceptor:
             # 尝试点击预览（如果有）或者直接发送
             send_btn = page.locator('[data-testid="send-btn"]')
             send_btn.click()
@@ -520,7 +545,7 @@ class TestTCPSendActual:
         page.locator('[data-testid="target-port"]').fill("8080")
         page.wait_for_timeout(100)
 
-        with ApiInterceptor(page, "/api/**") as interceptor:
+        with ApiInterceptor(page, "**/api/**") as interceptor:
             handshake_btn = page.locator('[data-testid="handshake-btn"]')
             if handshake_btn.count() > 0 and handshake_btn.is_visible():
                 handshake_btn.click()
@@ -551,7 +576,7 @@ class TestTCPSendActual:
             page.locator('[data-testid="send-mode-select"]').select_option(mode)
             page.wait_for_timeout(300)
 
-            with ApiInterceptor(page, "/api/**") as interceptor:
+            with ApiInterceptor(page, "**/api/**") as interceptor:
                 page.locator('[data-testid="send-btn"]').click()
                 page.wait_for_timeout(1500)
 
@@ -568,8 +593,12 @@ class TestUDPSendActual:
     def _fill_udp_fields(self, page):
         fields = PROTOCOL_FIELDS["UDP"]["legal"]
         for field_id, value in fields.items():
-            page.locator(f"#legal-UDP-{field_id}").fill(value)
-            page.wait_for_timeout(50)
+            field = page.locator(f"#legal-UDP-{field_id}")
+            expect(field).to_have_count(1)
+            # 合法长度由真实报文自动计算，只读是现行产品契约。
+            if field.is_editable():
+                field.fill(value)
+                page.wait_for_timeout(50)
 
     def test_udp_single_send_api_called(self, page, app_url):
         """UI-UDP-SEND-001: UDP 单次发送调用 /api/udp/send"""
@@ -577,14 +606,13 @@ class TestUDPSendActual:
         page.wait_for_selector("body", timeout=10000)
         page.wait_for_timeout(1000)
 
-        page.locator('[data-testid="protocol-btn-UDP"]').click()
-        page.wait_for_timeout(500)
+        select_protocol_only(page, "UDP")
         self._fill_udp_fields(page)
         page.locator('[data-testid="target-ip"]').fill("127.0.0.1")
         page.locator('[data-testid="target-port"]').fill("53")
         page.wait_for_timeout(100)
 
-        with ApiInterceptor(page, "/api/**") as interceptor:
+        with ApiInterceptor(page, "**/api/**") as interceptor:
             page.locator('[data-testid="send-btn"]').click()
             page.wait_for_timeout(1500)
 
@@ -601,8 +629,7 @@ class TestUDPSendActual:
         page.wait_for_selector("body", timeout=10000)
         page.wait_for_timeout(1000)
 
-        page.locator('[data-testid="protocol-btn-UDP"]').click()
-        page.wait_for_timeout(500)
+        select_protocol_only(page, "UDP")
         self._fill_udp_fields(page)
         page.locator('[data-testid="target-ip"]').fill("127.0.0.1")
         page.locator('[data-testid="target-port"]').fill("53")
@@ -610,7 +637,7 @@ class TestUDPSendActual:
         page.locator('[data-testid="send-interval"]').fill("0")
         page.wait_for_timeout(200)
 
-        with ApiInterceptor(page, "/api/**") as interceptor:
+        with ApiInterceptor(page, "**/api/**") as interceptor:
             page.locator('[data-testid="send-btn"]').click()
             page.wait_for_timeout(2000)
 
@@ -625,21 +652,21 @@ class TestUDPSendActual:
         page.wait_for_selector("body", timeout=10000)
         page.wait_for_timeout(1000)
 
-        page.locator('[data-testid="protocol-btn-UDP"]').click()
-        page.wait_for_timeout(500)
+        select_protocol_only(page, "UDP")
 
         illegal = PROTOCOL_FIELDS["UDP"]["illegal"]
         for field_id, value in illegal.items():
-            el = page.locator(f"#illegal-UDP-{field_id}")
-            if el.count() > 0:
-                el.fill(value)
-                page.wait_for_timeout(50)
+            field_btn = page.locator(f'[data-testid="field-btn-UDP-{field_id}"]')
+            expect(field_btn).to_have_count(1)
+            field_btn.click()
+            page.locator(f"#illegal-UDP-{field_id}").fill(value)
+            page.wait_for_timeout(50)
 
         page.locator('[data-testid="target-ip"]').fill("127.0.0.1")
         page.locator('[data-testid="target-port"]').fill("53")
 
-        with ApiInterceptor(page, "/api/**") as interceptor:
-            page.locator('[data-testid="legal-send-btn"]').click()
+        with ApiInterceptor(page, "**/api/**") as interceptor:
+            page.locator('[data-testid="send-btn"]').click()
             page.wait_for_timeout(1500)
 
             matched = (
@@ -658,7 +685,9 @@ class TestICMPSendActual:
     def _fill_icmp_fields(self, page):
         fields = PROTOCOL_FIELDS["ICMP"]["legal"]
         for field_id, value in fields.items():
-            page.locator(f"#legal-ICMP-{field_id}").fill(value)
+            field = page.locator(f"#legal-ICMP-{field_id}")
+            expect(field).to_have_count(1)
+            field.fill(value)
             page.wait_for_timeout(50)
 
     def test_icmp_single_send_api_called(self, page, app_url):
@@ -667,13 +696,12 @@ class TestICMPSendActual:
         page.wait_for_selector("body", timeout=10000)
         page.wait_for_timeout(1000)
 
-        page.locator('[data-testid="protocol-btn-ICMP"]').click()
-        page.wait_for_timeout(500)
+        select_protocol_only(page, "ICMP")
         self._fill_icmp_fields(page)
         page.locator('[data-testid="target-ip"]').fill("127.0.0.1")
         page.wait_for_timeout(100)
 
-        with ApiInterceptor(page, "/api/**") as interceptor:
+        with ApiInterceptor(page, "**/api/**") as interceptor:
             page.locator('[data-testid="send-btn"]').click()
             page.wait_for_timeout(1500)
 
@@ -690,15 +718,14 @@ class TestICMPSendActual:
         page.wait_for_selector("body", timeout=10000)
         page.wait_for_timeout(1000)
 
-        page.locator('[data-testid="protocol-btn-ICMP"]').click()
-        page.wait_for_timeout(500)
+        select_protocol_only(page, "ICMP")
         self._fill_icmp_fields(page)
         page.locator('[data-testid="target-ip"]').fill("127.0.0.1")
         page.locator('[data-testid="send-count"]').fill("2")
         page.locator('[data-testid="send-interval"]').fill("0")
         page.wait_for_timeout(200)
 
-        with ApiInterceptor(page, "/api/**") as interceptor:
+        with ApiInterceptor(page, "**/api/**") as interceptor:
             page.locator('[data-testid="send-btn"]').click()
             page.wait_for_timeout(1500)
 
@@ -713,18 +740,18 @@ class TestICMPSendActual:
         page.wait_for_selector("body", timeout=10000)
         page.wait_for_timeout(1000)
 
-        page.locator('[data-testid="protocol-btn-ICMP"]').click()
-        page.wait_for_timeout(500)
+        select_protocol_only(page, "ICMP")
         illegal = PROTOCOL_FIELDS["ICMP"]["illegal"]
         for field_id, value in illegal.items():
-            el = page.locator(f"#illegal-ICMP-{field_id}")
-            if el.count() > 0:
-                el.fill(value)
-                page.wait_for_timeout(50)
+            field_btn = page.locator(f'[data-testid="field-btn-ICMP-{field_id}"]')
+            expect(field_btn).to_have_count(1)
+            field_btn.click()
+            page.locator(f"#illegal-ICMP-{field_id}").fill(value)
+            page.wait_for_timeout(50)
         page.locator('[data-testid="target-ip"]').fill("127.0.0.1")
 
-        with ApiInterceptor(page, "/api/**") as interceptor:
-            page.locator('[data-testid="legal-send-btn"]').click()
+        with ApiInterceptor(page, "**/api/**") as interceptor:
+            page.locator('[data-testid="send-btn"]').click()
             page.wait_for_timeout(1500)
 
             matched = (
@@ -744,13 +771,16 @@ class TestOtherProtocolsSendActual:
         fields = PROTOCOL_FIELDS[protocol]["legal"]
         for field_id, value in fields.items():
             el = page.locator(f"#legal-{protocol}-{field_id}")
-            if el.count() > 0:
+            if el.count() > 0 and el.is_editable():
                 el.fill(value)
                 page.wait_for_timeout(50)
 
     def _fill_illegal(self, page, protocol):
         fields = PROTOCOL_FIELDS[protocol]["illegal"]
         for field_id, value in fields.items():
+            field_btn = page.locator(f'[data-testid="field-btn-{protocol}-{field_id}"]')
+            if field_btn.count() > 0:
+                field_btn.click()
             el = page.locator(f"#illegal-{protocol}-{field_id}")
             if el.count() > 0:
                 el.fill(value)
@@ -763,13 +793,18 @@ class TestOtherProtocolsSendActual:
         page.wait_for_selector("body", timeout=10000)
         page.wait_for_timeout(1000)
 
-        page.locator(f'[data-testid="protocol-btn-{protocol}"]').click()
-        page.wait_for_timeout(500)
+        select_protocol_only(page, protocol)
+        if protocol in ("SOMEIP", "DOIP"):
+            page.locator('[data-testid="protocol-btn-TCP"]').click()
+        elif protocol == "SOMEIP-SD":
+            page.locator('[data-testid="protocol-btn-UDP"]').click()
+        page.locator('[data-testid="send-mode-select"]').select_option("raw")
+        page.wait_for_timeout(300)
         self._fill_fields(page, protocol)
         page.locator('[data-testid="target-ip"]').fill("127.0.0.1")
         page.wait_for_timeout(100)
 
-        with ApiInterceptor(page, "/api/**") as interceptor:
+        with ApiInterceptor(page, "**/api/**") as interceptor:
             page.locator('[data-testid="send-btn"]').click()
             page.wait_for_timeout(1500)
 
@@ -794,13 +829,18 @@ class TestOtherProtocolsSendActual:
         page.wait_for_selector("body", timeout=10000)
         page.wait_for_timeout(1000)
 
-        page.locator(f'[data-testid="protocol-btn-{protocol}"]').click()
-        page.wait_for_timeout(500)
+        select_protocol_only(page, protocol)
+        if protocol in ("SOMEIP", "DOIP"):
+            page.locator('[data-testid="protocol-btn-TCP"]').click()
+        elif protocol == "SOMEIP-SD":
+            page.locator('[data-testid="protocol-btn-UDP"]').click()
+        page.locator('[data-testid="send-mode-select"]').select_option("raw")
+        page.wait_for_timeout(300)
         self._fill_illegal(page, protocol)
         page.locator('[data-testid="target-ip"]').fill("127.0.0.1")
 
-        with ApiInterceptor(page, "/api/**") as interceptor:
-            page.locator('[data-testid="legal-send-btn"]').click()
+        with ApiInterceptor(page, "**/api/**") as interceptor:
+            page.locator('[data-testid="send-btn"]').click()
             page.wait_for_timeout(1500)
 
             matched = (
@@ -824,7 +864,7 @@ class TestCaptureActual:
         page.wait_for_selector("body", timeout=10000)
         page.wait_for_timeout(1000)
 
-        with ApiInterceptor(page, "/api/**") as interceptor:
+        with ApiInterceptor(page, "**/api/**") as interceptor:
             start_btn = page.locator('[data-testid="capture-start-btn"]')
             if start_btn.count() > 0 and start_btn.is_visible():
                 start_btn.click()
@@ -920,7 +960,7 @@ class TestConfigActual:
         page.locator('[data-testid="target-port"]').fill("80")
         page.wait_for_timeout(200)
 
-        with ApiInterceptor(page, "/api/**") as interceptor:
+        with ApiInterceptor(page, "**/api/**") as interceptor:
             page.locator('[data-testid="send-btn"]').click()
             page.wait_for_timeout(1500)
 
@@ -935,7 +975,15 @@ class TestConfigActual:
         """UI-CFG-003: 网卡 API 返回数据"""
         page.goto(app_url)
         page.wait_for_selector("body", timeout=10000)
-        page.wait_for_timeout(2000)
+        # 等待异步网卡请求完成，避免用固定两秒把慢响应误判为产品失败。
+        page.wait_for_function(
+            """() => {
+                const select = document.querySelector('[data-testid="nic-select"]');
+                return select && select.options.length > 0 &&
+                    !Array.from(select.options).every(option => option.textContent.includes('加载中'));
+            }""",
+            timeout=10000,
+        )
 
         nic_select = page.locator('[data-testid="nic-select"]')
         options = nic_select.locator("option").all()
@@ -1055,7 +1103,7 @@ class TestE2EIntegration:
         page.wait_for_timeout(200)
 
         # 4. 发送并验证 API 调用
-        with ApiInterceptor(page, "/api/**") as interceptor:
+        with ApiInterceptor(page, "**/api/**") as interceptor:
             page.locator('[data-testid="send-btn"]').click()
             page.wait_for_timeout(1500)
 
@@ -1076,23 +1124,28 @@ class TestE2EIntegration:
         page.wait_for_timeout(1000)
 
         for protocol in PROTOCOLS:
-            # 切换协议
-            page.locator(f'[data-testid="protocol-btn-{protocol}"]').click()
-            page.wait_for_timeout(500)
+            # 按当前协议栈约束选择协议；自定义报文统一走 Raw 路径。
+            select_protocol_only(page, protocol)
+            if protocol in ("SOMEIP", "DOIP"):
+                page.locator('[data-testid="protocol-btn-TCP"]').click()
+            elif protocol == "SOMEIP-SD":
+                page.locator('[data-testid="protocol-btn-UDP"]').click()
+            page.locator('[data-testid="send-mode-select"]').select_option("raw")
+            page.wait_for_timeout(300)
 
             # 填充合法字段（如果存在）
             if protocol in PROTOCOL_FIELDS:
                 fields = PROTOCOL_FIELDS[protocol]["legal"]
                 for field_id, value in fields.items():
                     el = page.locator(f"#legal-{protocol}-{field_id}")
-                    if el.count() > 0:
+                    if el.count() > 0 and el.is_editable():
                         el.fill(value)
                         page.wait_for_timeout(50)
 
             page.locator('[data-testid="target-ip"]').fill("127.0.0.1")
             page.wait_for_timeout(100)
 
-            with ApiInterceptor(page, "/api/**") as interceptor:
+            with ApiInterceptor(page, "**/api/**") as interceptor:
                 page.locator('[data-testid="send-btn"]').click()
                 page.wait_for_timeout(1500)
 
@@ -1112,7 +1165,7 @@ class TestE2EIntegration:
         # 开始捕获
         start_btn = page.locator('[data-testid="capture-start-btn"]')
         if start_btn.count() > 0 and start_btn.is_visible():
-            with ApiInterceptor(page, "/api/**") as interceptor:
+            with ApiInterceptor(page, "**/api/**") as interceptor:
                 start_btn.click()
                 page.wait_for_timeout(1000)
                 matched = interceptor.find_requests("/api/capture/start")
@@ -1126,7 +1179,7 @@ class TestE2EIntegration:
         page.locator('[data-testid="target-ip"]').fill("127.0.0.1")
         page.wait_for_timeout(200)
 
-        with ApiInterceptor(page, "/api/**") as interceptor:
+        with ApiInterceptor(page, "**/api/**") as interceptor:
             page.locator('[data-testid="send-btn"]').click()
             page.wait_for_timeout(1500)
             matched = interceptor.find_requests("/api/tcp/send")
@@ -1136,7 +1189,7 @@ class TestE2EIntegration:
         # 停止捕获
         stop_btn = page.locator('[data-testid="capture-stop-btn"]')
         if stop_btn.count() > 0 and stop_btn.is_visible():
-            with ApiInterceptor(page, "/api/**") as interceptor:
+            with ApiInterceptor(page, "**/api/**") as interceptor:
                 stop_btn.click()
                 page.wait_for_timeout(500)
                 matched = interceptor.find_requests("/api/capture/stop")
@@ -1159,7 +1212,7 @@ class TestE2EIntegration:
             page.locator('[data-testid="send-mode-select"]').select_option(mode)
             page.wait_for_timeout(300)
 
-            with ApiInterceptor(page, "/api/**") as interceptor:
+            with ApiInterceptor(page, "**/api/**") as interceptor:
                 page.locator('[data-testid="send-btn"]').click()
                 page.wait_for_timeout(1500)
 

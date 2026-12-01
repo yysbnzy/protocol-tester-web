@@ -85,6 +85,101 @@ def build_tls_record(content_type, version, payload, length=None):
     return struct.pack('>BHH', content_type, version, record_length) + payload
 
 
+def _http_body_bytes(value):
+    """HTTP Body 默认按 UTF-8 文本；显式 hex:/0x 前缀用于精确字节。"""
+    if value is None:
+        return b''
+    if isinstance(value, bytes):
+        return value
+    text = str(value)
+    stripped = text.strip()
+    if stripped.lower().startswith('ascii:'):
+        return text[len('ascii:'):].encode('utf-8')
+    if stripped.lower().startswith(('hex:', '0x')):
+        hex_text = stripped[4:] if stripped.lower().startswith('hex:') else stripped[2:]
+        compact = re.sub(r'[\s,:-]', '', hex_text)
+        try:
+            return bytes.fromhex(compact)
+        except ValueError as exc:
+            raise ValueError('HTTP Body 的 HEX 格式无效') from exc
+    return text.encode('utf-8')
+
+
+def build_http_message(fields, illegal_fields=None):
+    """构建 HTTP/1.0、HTTP/1.1 请求或响应，允许字段级非法变体。"""
+    fields = fields or {}
+    illegal = {
+        str(field).split('.', 1)[-1]
+        for field in (illegal_fields or [])
+    }
+
+    def value(name, default=''):
+        field_value = fields.get(name, fields.get(f'HTTP.{name}', default))
+        return default if field_value is None else str(field_value)
+
+    message_type = value('message_type', 'Request').strip().lower()
+    is_response = message_type in ('response', '响应')
+    version = value('version', 'HTTP/1.1')
+    body_value = fields.get('payload', fields.get('HTTP.payload', value('body', '')))
+    body = _http_body_bytes(body_value)
+
+    custom_start_line = value('start_line', '')
+    if custom_start_line or 'start_line' in illegal:
+        start_line = custom_start_line
+    elif is_response:
+        status_code = value('status_code', '200').strip()
+        reason = value('reason', 'OK')
+        start_line = f'{version} {status_code} {reason}'.rstrip()
+    else:
+        start_line = ' '.join((
+            value('method', 'GET'), value('uri', '/'), version,
+        ))
+
+    if 'start_line' not in illegal and not custom_start_line:
+        for label, component in (
+            ('Method', value('method', 'GET')),
+            ('URI', value('uri', '/')),
+            ('Version', version),
+            ('Status Code', value('status_code', '200')),
+            ('Reason', value('reason', 'OK')),
+        ):
+            if '\r' in component or '\n' in component:
+                raise ValueError(f'HTTP {label} 合法值不能包含 CR/LF')
+
+    headers = []
+    host = value('host', '')
+    content_type = value('content_type', '')
+    connection = value('connection', '')
+    transfer_encoding = value('transfer_encoding', '')
+    if host:
+        headers.append(f'Host: {host}')
+    if content_type:
+        headers.append(f'Content-Type: {content_type}')
+    if connection:
+        headers.append(f'Connection: {connection}')
+    if transfer_encoding:
+        headers.append(f'Transfer-Encoding: {transfer_encoding}')
+
+    # 正常分块消息不自动携带 Content-Length；非法测试可显式制造两者冲突。
+    if not transfer_encoding or 'content_length' in illegal:
+        content_length = value('content_length', 'auto').strip()
+        if 'content_length' not in illegal and content_length.lower() in ('', 'auto'):
+            content_length = str(len(body))
+        if content_length:
+            headers.append(f'Content-Length: {content_length}')
+
+    extra_headers = value('headers', '').replace('\r\n', '\n').replace('\r', '\n')
+    for line in extra_headers.split('\n'):
+        if not line:
+            continue
+        if 'headers' not in illegal and ':' not in line:
+            raise ValueError(f'HTTP Header 缺少冒号: {line}')
+        headers.append(line)
+
+    head = '\r\n'.join([start_line] + headers).encode('utf-8')
+    return head + b'\r\n\r\n' + body
+
+
 def build_someip_sd_payload(flags, entry_type, service_id, instance_id,
                             major_version, ttl, option_type, option_ip,
                             option_protocol, option_port):
@@ -126,7 +221,8 @@ class PacketAssembler:
             'SOMEIP': self._build_someip,
             'SOMEIP-SD': self._build_someip_sd,
             'DOIP': self._build_doip,
-            'TLS': self._build_tls
+            'TLS': self._build_tls,
+            'HTTP': self._build_http,
         }
         
         # 协议字段验证规则
@@ -274,7 +370,8 @@ class PacketAssembler:
             'SOMEIP': 'SOMEIP.',
             'SOMEIP-SD': 'SOMEIP-SD.',
             'DOIP': 'DOIP.',
-            'TLS': 'TLS.'
+            'TLS': 'TLS.',
+            'HTTP': 'HTTP.',
         }
         prefix = prefix_map.get(protocol, '')
         if prefix:
@@ -737,6 +834,7 @@ class PacketAssembler:
         flags = self._parse_value(fields.get('flags') or '0x02')
         window = self._parse_value(fields.get('window_size') or '65535')
         checksum = self._parse_value(fields.get('checksum') or '0')
+        urgent_pointer = self._parse_value(fields.get('urgent_pointer') or '0')
         options = fields.get('options', '')  # TCP Options 字段
         
         # 对于非法字段，截断值以适应 struct 格式（模拟溢出行为）
@@ -746,7 +844,11 @@ class PacketAssembler:
             dst_port = dst_port & 0xFFFF
         if 'window_size' in illegal_fields:
             window = window & 0xFFFF
-        
+        if 'urgent_pointer' in illegal_fields:
+            urgent_pointer = urgent_pointer & 0xFFFF
+        if not 0 <= urgent_pointer <= 0xFFFF:
+            raise ValueError('TCP Urgent Pointer 必须在 0-65535 之间')
+
         # 先按 TLV 校验，再保留原始字节用于旧组装 API。
         options_bytes = b''
         if options:
@@ -778,7 +880,7 @@ class PacketAssembler:
             {'name': 'Flags', 'value': f'0x{flags:02X}', 'illegal': 'flags' in illegal_fields},
             {'name': 'Window Size', 'value': str(window), 'illegal': 'window_size' in illegal_fields},
             {'name': 'Checksum', 'value': f'0x{checksum:04X}', 'illegal': 'checksum' in illegal_fields},
-            {'name': 'Urgent Pointer', 'value': '0', 'illegal': False},
+            {'name': 'Urgent Pointer', 'value': str(urgent_pointer), 'illegal': 'urgent_pointer' in illegal_fields},
         ]
         
         # 如果有 Options，添加到字段列表
@@ -800,7 +902,7 @@ class PacketAssembler:
             (data_offset << 12) | flags,  # Data offset + flags
             window,
             checksum,
-            0  # Urgent pointer
+            urgent_pointer
         )
         
         # 添加 Options 与实际 Payload
@@ -1111,7 +1213,25 @@ class PacketAssembler:
             'layers': layers,
             'error': None
         }
-    
+
+    def _build_http(self, fields, illegal_fields):
+        """构建 HTTP/1.x 文本报文；Socket 下这些字节作为应用数据发送。"""
+        packet_bytes = build_http_message(fields, illegal_fields)
+        start_line = packet_bytes.split(b'\r\n', 1)[0].decode('utf-8', errors='replace')
+        layers = [{'name': 'HTTP', 'fields': [
+            {'name': 'Start Line', 'value': start_line, 'illegal': 'start_line' in illegal_fields},
+            {'name': 'Content-Length', 'value': fields.get('content_length', 'auto'), 'illegal': 'content_length' in illegal_fields},
+            {'name': 'Transfer-Encoding', 'value': fields.get('transfer_encoding', ''), 'illegal': 'transfer_encoding' in illegal_fields},
+            {'name': 'Body Length', 'value': str(len(packet_bytes.split(b'\r\n\r\n', 1)[1])), 'illegal': False},
+        ]}]
+        return {
+            'success': True,
+            'packet_hex': packet_bytes.hex(),
+            'packet_bytes': packet_bytes,
+            'layers': layers,
+            'error': None,
+        }
+
     def assemble_multi(self, protocols, all_fields, illegal_fields_map=None, illegal_values_map=None):
         """
         多协议组装 - 按协议栈顺序逐层封装

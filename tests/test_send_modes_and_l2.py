@@ -291,3 +291,76 @@ class TestSendResultRegression:
         assert result['custom_packet_sent'] is False
         assert result['fallback'] == 'system_ping'
         assert result['ping_reply_count'] == 1
+
+
+class _ClosedSocket:
+    def __init__(self):
+        self.blocking_modes = []
+
+    def setblocking(self, enabled):
+        self.blocking_modes.append(enabled)
+
+    def recv(self, _size):
+        return b''
+
+
+def test_tcp_monitor_peer_close_cleans_up_and_emits_connection_closed():
+    from backend.core.tcp_manager import ConnectionState, TCPConnectionManager
+
+    events = []
+    manager = TCPConnectionManager(connection_event_handler=events.append)
+    sock = _ClosedSocket()
+    manager.connections['conn-close'] = {
+        'socket': sock,
+        'state': ConnectionState.ESTABLISHED,
+        'target_ip': '192.168.2.20',
+        'target_port': 80,
+        'mode': 'socket',
+        'tls_enabled': False,
+        'tls_version': '',
+        'last_activity': datetime.now(),
+    }
+
+    with patch.object(manager, '_cleanup_adb_listener') as cleanup:
+        manager._monitor_connection('conn-close')
+
+    assert 'conn-close' not in manager.connections
+    cleanup.assert_called_once()
+    assert events == [{
+        'conn_id': 'conn-close',
+        'reason': '对端已关闭连接',
+        'message': '对端已关闭连接',
+        'target': '192.168.2.20:80',
+        'mode': 'socket',
+        'tls_enabled': False,
+    }]
+    assert sock.blocking_modes == [False, True]
+
+
+def test_tcp_monitor_idle_timeout_cleans_up_and_emits_connection_closed():
+    from datetime import timedelta
+    from backend.core.tcp_manager import ConnectionState, TCPConnectionManager
+
+    events = []
+    manager = TCPConnectionManager(connection_event_handler=events.append)
+    sock = Mock()
+    manager.connections['conn-idle'] = {
+        'socket': sock,
+        'state': ConnectionState.ESTABLISHED,
+        'target_ip': '192.168.2.20',
+        'target_port': 443,
+        'mode': 'socket',
+        'tls_enabled': True,
+        'tls_version': 'TLSv1.2',
+        'last_activity': datetime.now() - timedelta(seconds=301),
+    }
+
+    with patch.object(manager, '_cleanup_adb_listener') as cleanup:
+        manager._monitor_connection('conn-idle')
+
+    assert 'conn-idle' not in manager.connections
+    cleanup.assert_called_once()
+    sock.recv.assert_not_called()
+    assert events[0]['conn_id'] == 'conn-idle'
+    assert events[0]['reason'] == '连接空闲超过 300 秒，已自动关闭'
+    assert events[0]['tls_enabled'] is True

@@ -19,6 +19,59 @@ async function adbRequest(url, options = {}) {
     return result;
 }
 
+function clearAdbInterfaces(message = 'ADB 连接后显示 wlan*／eth* 接口') {
+    const list = document.getElementById('adbInterfaceList');
+    if (!list) return;
+    list.replaceChildren();
+    const empty = document.createElement('div');
+    empty.className = 'adb-interface-empty';
+    empty.textContent = message;
+    list.appendChild(empty);
+}
+
+function renderAdbInterfaces(interfaces = [], error = '') {
+    const list = document.getElementById('adbInterfaceList');
+    if (!list) return;
+    list.replaceChildren();
+    if (error) {
+        const errorRow = document.createElement('div');
+        errorRow.className = 'adb-interface-error';
+        errorRow.textContent = error;
+        list.appendChild(errorRow);
+    }
+    if (!interfaces.length) {
+        if (!error) clearAdbInterfaces('未发现 wlan*／eth* 接口');
+        return;
+    }
+    interfaces.forEach(item => {
+        const row = document.createElement('div');
+        row.className = 'adb-interface-row';
+        row.dataset.interface = item.name;
+        const name = document.createElement('div');
+        name.className = 'adb-interface-name';
+        name.textContent = item.name;
+        const mac = document.createElement('div');
+        mac.className = 'adb-interface-mac';
+        mac.textContent = `MAC ${item.mac || '—'}`;
+        row.append(name, mac);
+        const addresses = item.ipv4 && item.ipv4.length ? item.ipv4 : ['—'];
+        addresses.forEach(address => {
+            const line = document.createElement('div');
+            line.className = 'adb-interface-address';
+            line.textContent = `IPv4 ${address}`;
+            row.appendChild(line);
+        });
+        list.appendChild(row);
+    });
+}
+
+function syncAdbPanelHeight() {
+    const sendPanel = document.querySelector('.middle-area > .panel:nth-child(5)');
+    const adbPanel = document.querySelector('.adb-assist-panel');
+    if (!sendPanel || !adbPanel) return;
+    adbPanel.style.height = `${sendPanel.getBoundingClientRect().height}px`;
+}
+
 function updateAdbStatus(status = {}) {
     const connected = Boolean(status.connected);
     const listening = Boolean(status.listener_active);
@@ -40,12 +93,17 @@ function updateAdbStatus(status = {}) {
     const listener = document.getElementById('adbListenerText');
     listener.textContent = listening ? `监听中（${status.listener_port}）` : '未监听';
     listener.classList.toggle('listening', listening);
+    if (!connected) clearAdbInterfaces();
+    requestAnimationFrame(syncAdbPanelHeight);
 }
 
 async function refreshAdbStatus() {
     try {
         const result = await adbRequest('/api/adb/status');
         updateAdbStatus(result.status || {});
+        if (result.status?.connected) {
+            renderAdbInterfaces(result.interfaces || [], result.interface_error || '');
+        }
     } catch (error) {
         updateAdbStatus({});
     }
@@ -215,6 +273,7 @@ async function submitAdbConnection() {
     body.target_ip = targetIp;
 
     adbConnecting = true;
+    clearAdbInterfaces('正在读取目标机接口...');
     const submit = document.getElementById('adbConnectSubmit');
     submit.disabled = true;
     submit.textContent = '正在连接并监听...';
@@ -231,6 +290,9 @@ async function submitAdbConnection() {
         document.getElementById('adbDialogEvents').textContent = events.join('\n');
         events.forEach(message => addLog(`[ADB] ${message}`));
         if (result.status) updateAdbStatus(result.status);
+        if (result.status?.connected) {
+            renderAdbInterfaces(result.interfaces || [], result.interface_error || '');
+        }
 
         if (result.success) {
             setAdbDialogState('连接成功', 'success');
@@ -277,4 +339,8 @@ document.addEventListener('click', event => {
     if (event.target.id === 'adbConnectionModal') closeAdbDialog();
 });
 
-document.addEventListener('DOMContentLoaded', refreshAdbStatus);
+document.addEventListener('DOMContentLoaded', () => {
+    refreshAdbStatus();
+    requestAnimationFrame(syncAdbPanelHeight);
+});
+window.addEventListener('resize', syncAdbPanelHeight);

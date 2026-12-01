@@ -11,6 +11,9 @@ module.exports = defineConfig({
   use: {
     baseURL: 'http://localhost:5000',
     trace: 'on-first-retry',
+    launchOptions: process.env.CHROMIUM_PATH
+      ? { executablePath: process.env.CHROMIUM_PATH }
+      : {},
   },
   projects: [
     {

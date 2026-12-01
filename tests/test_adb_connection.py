@@ -188,3 +188,117 @@ def test_plain_su_receives_commands_through_stdin_and_is_reused():
     assert run.call_args_list[-1].args[0][-2:] == ['shell', 'su']
     assert run.call_args_list[-1].kwargs['input'].endswith('\nexit\n')
     assert any('无参数 su 提权成功' in event for event in result['events'])
+
+
+def test_list_network_interfaces_includes_subinterfaces_multiple_ipv4_and_mac_only():
+    manager = ADBListenerManager()
+    link_output = """1: lo: <LOOPBACK> mtu 65536
+    link/loopback 00:00:00:00:00:00
+2: eth0@if3: <UP> mtu 1500
+    link/ether 02:00:00:00:00:20
+3: eth0.10@eth0: <UP> mtu 1500
+    link/ether 02:00:00:00:00:21
+4: wlan0: <UP> mtu 1500
+    link/ether aa:bb:cc:dd:ee:ff
+5: wlan1: <UP> mtu 1500
+    link/ether 11:22:33:44:55:66
+6: sit0@NONE: <NOARP> mtu 1480
+    link/sit 0.0.0.0
+"""
+    address_output = """2    eth0    inet 192.168.2.20/24 scope global eth0
+3    eth0.10 inet 192.168.30.20/24 scope global eth0.10
+4    wlan0   inet 172.23.200.194/21 scope global wlan0
+4    wlan0   inet 10.0.0.2/8 scope global wlan0:secondary
+4    wlan0   inet6 fe80::1/64 scope link
+"""
+
+    def shell(_adb, serial, command, root=False):
+        assert serial == 'DEVICE1'
+        assert root is False
+        return _completed(stdout=(
+            link_output if 'link show' in command else address_output
+        ))
+
+    with patch('backend.core.adb_listener.shutil.which', return_value='/usr/bin/adb'), \
+         patch.object(manager, '_shell', side_effect=shell) as shell_mock:
+        result = manager.list_network_interfaces('DEVICE1')
+
+    assert result['success'] is True
+    assert [item['name'] for item in result['interfaces']] == [
+        'eth0', 'eth0.10', 'wlan0', 'wlan1'
+    ]
+    assert result['interfaces'][0]['ipv4'] == ['192.168.2.20/24']
+    assert result['interfaces'][1] == {
+        'name': 'eth0.10', 'mac': '02:00:00:00:00:21',
+        'ipv4': ['192.168.30.20/24'],
+    }
+    assert result['interfaces'][2]['ipv4'] == [
+        '10.0.0.2/8', '172.23.200.194/21'
+    ]
+    assert result['interfaces'][3] == {
+        'name': 'wlan1', 'mac': '11:22:33:44:55:66', 'ipv4': []
+    }
+    assert all(call.kwargs['root'] is False for call in shell_mock.call_args_list)
+
+
+def test_list_network_interfaces_returns_mac_when_ipv4_collection_fails():
+    manager = ADBListenerManager()
+    with patch('backend.core.adb_listener.shutil.which', return_value='/usr/bin/adb'), \
+         patch.object(manager, '_shell', side_effect=[
+             _completed(stdout='2: eth0: <UP>\n    link/ether aa:bb:cc:dd:ee:ff'),
+             _completed(returncode=1, stderr='ip addr denied'),
+         ]):
+        result = manager.list_network_interfaces('DEVICE1')
+
+    assert result['success'] is True
+    assert result['interfaces'] == [{
+        'name': 'eth0', 'mac': 'aa:bb:cc:dd:ee:ff', 'ipv4': []
+    }]
+    assert result['error'] == 'IPv4 采集失败：ip addr denied'
+
+
+def test_adb_status_exposes_interfaces_without_blocking_status():
+    limiter.enabled = False
+    status = {'connected': True, 'serial': 'DEVICE1'}
+    interfaces = [{'name': 'eth0', 'mac': 'aa:bb:cc:dd:ee:ff', 'ipv4': []}]
+    with app.test_client() as client, \
+         patch('routes.adb_routes.adb_listener.list_devices', return_value={
+             'success': True, 'status': status
+         }), \
+         patch('routes.adb_routes.adb_listener.list_network_interfaces', return_value={
+             'success': True, 'interfaces': interfaces, 'error': 'ip addr denied'
+         }) as list_interfaces:
+        response = client.get('/api/adb/status')
+
+    body = response.get_json()
+    assert response.status_code == 200
+    assert body['success'] is True
+    assert body['interfaces'] == interfaces
+    assert body['interface_error'] == 'ip addr denied'
+    list_interfaces.assert_called_once_with(serial='DEVICE1')
+
+
+def test_interface_collection_failure_does_not_block_adb_connect_or_listener():
+    limiter.enabled = False
+    status = {'connected': True, 'serial': 'DEVICE1'}
+    with app.test_client() as client, \
+         patch('routes.adb_routes.adb_listener.connect_device', return_value={
+             'success': True, 'events': ['ADB 已连接'], 'serial': 'DEVICE1', 'status': status
+         }), \
+         patch('routes.adb_routes.adb_listener.list_network_interfaces', return_value={
+             'success': False, 'interfaces': [], 'error': 'ip not found'
+         }), \
+         patch('routes.adb_routes.adb_listener.ensure_listener', return_value={
+             'success': True, 'events': ['监听成功'], 'status': status
+         }) as listener:
+        response = client.post('/api/adb/connect', json={
+            'method': 'wired', 'target_ip': '192.168.2.20', 'target_port': 80,
+            'serial': 'DEVICE1',
+        })
+
+    body = response.get_json()
+    assert body['success'] is True
+    assert body['interfaces'] == []
+    assert body['interface_error'] == 'ip not found'
+    assert any('不影响 ADB 连接和握手' in event for event in body['events'])
+    listener.assert_called_once()

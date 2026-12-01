@@ -19,6 +19,7 @@ import ipaddress
 import re
 
 from backend.core.packet_assembler import (
+    build_http_message,
     build_someip_sd_payload,
     build_tls_record,
     parse_tcp_options,
@@ -417,7 +418,8 @@ class ScapyRawSender:
             'SOMEIP': 7,
             'SOMEIP-SD': 7,
             'DOIP': 7,
-            'TLS': 7
+            'TLS': 7,
+            'HTTP': 8,
         }
         
         # 按协议层级排序
@@ -513,14 +515,18 @@ class ScapyRawSender:
             transports = selected & {'TCP', 'UDP', 'ICMP'}
             if len(transports) > 1:
                 raise ValueError('TCP、UDP、ICMP 不能同时作为同一报文的传输层')
-            applications = selected & {'SOMEIP', 'SOMEIP-SD', 'DOIP', 'TLS'}
+            applications = selected & {'SOMEIP', 'SOMEIP-SD', 'DOIP', 'HTTP'}
             if len(applications) > 1:
                 raise ValueError('同一报文目前只能选择一个应用层协议')
-            if applications:
+            if 'TLS' in selected and applications - {'HTTP'}:
+                raise ValueError('同一报文目前只能选择一个应用层协议；TLS 仅可与 HTTP 组合')
+            if applications or 'TLS' in selected:
                 if 'DOIP' in selected and 'UDP' in selected:
                     raise ValueError('DoIP 使用 TCP，不能封装在 UDP 中')
                 if 'TLS' in selected and 'UDP' in selected:
                     raise ValueError('TLS 使用 TCP，不能封装在 UDP 中；UDP 上对应的是 DTLS')
+                if 'HTTP' in selected and 'UDP' in selected:
+                    raise ValueError('HTTP/1.x 使用 TCP，不能封装在 UDP 中')
                 if 'SOMEIP-SD' in selected and 'TCP' in selected:
                     raise ValueError('SOME/IP-SD 使用 UDP，不能封装在 TCP 中')
                 if 'IP' in selected:
@@ -528,6 +534,8 @@ class ScapyRawSender:
                         raise ValueError('DoIP 在显式 IP 协议栈中必须选择 TCP，不能省略传输层首部')
                     if 'TLS' in selected and 'TCP' not in selected:
                         raise ValueError('TLS 在显式 IP 协议栈中必须选择 TCP，不能省略传输层首部')
+                    if 'HTTP' in selected and 'TCP' not in selected:
+                        raise ValueError('HTTP 在显式 IP 协议栈中必须选择 TCP，不能省略传输层首部')
                     if 'SOMEIP-SD' in selected and 'UDP' not in selected:
                         raise ValueError('SOME/IP-SD 在显式 IP 协议栈中必须选择 UDP，不能省略传输层首部')
                     if 'SOMEIP' in selected and not selected.intersection({'TCP', 'UDP'}):
@@ -542,7 +550,13 @@ class ScapyRawSender:
 
             pkt = None
             layers = []
-            
+            http_bytes = None
+            if 'HTTP' in selected:
+                http_bytes = build_http_message(
+                    merged_fields_map.get('HTTP', {}),
+                    illegal_fields_map.get('HTTP', []),
+                )
+
             # 按协议层级顺序构建
             for protocol in sorted_protocols:
                 fields = merged_fields_map.get(protocol, {})
@@ -591,7 +605,7 @@ class ScapyRawSender:
                         elif p == 'ICMP':
                             next_proto = 1
                             break
-                        elif p in ('SOMEIP', 'SOMEIP-SD', 'DOIP', 'TLS'):
+                        elif p in ('SOMEIP', 'SOMEIP-SD', 'DOIP', 'TLS', 'HTTP'):
                             # 应用层协议，继续查找用户选择的传输层协议
                             continue
                     
@@ -601,7 +615,7 @@ class ScapyRawSender:
                             if p in ('SOMEIP', 'SOMEIP-SD'):
                                 next_proto = 17  # 默认UDP
                                 break
-                            elif p in ('DOIP', 'TLS'):
+                            elif p in ('DOIP', 'TLS', 'HTTP'):
                                 next_proto = 6  # 默认TCP
                                 break
                     
@@ -635,6 +649,9 @@ class ScapyRawSender:
                     ack = _get_field(fields, 'ack') or '0'
                     flags = _get_field(fields, 'flags') or 'S'
                     window = _get_field(fields, 'window_size') or '65535'
+                    urgent_pointer = _parse_int(_get_field(fields, 'urgent_pointer'), 0)
+                    if not 0 <= urgent_pointer <= 0xFFFF:
+                        raise ValueError('TCP Urgent Pointer 必须在 0-65535 之间')
                     options = _get_field(fields, 'options') or ''
                     
                     # 解析 TCP flags - 支持字母和数字/十六进制
@@ -649,7 +666,8 @@ class ScapyRawSender:
                         seq=_parse_int(seq, 0),
                         ack=_parse_int(ack, 0),
                         flags=flags_val,
-                        window=_parse_int(window, 65535)
+                        window=_parse_int(window, 65535),
+                        urgptr=urgent_pointer,
                     )
                     if tcp_options:
                         tcp_layer.options = tcp_options
@@ -822,10 +840,12 @@ class ScapyRawSender:
                     layers.append({'name': 'DoIP', 'protocol': 'DOIP'})
 
                 elif protocol == 'TLS':
-                    # 仅构建 TLS Record 字节，不执行 TLS 握手、密钥交换或加密。
-                    content_type = _parse_int(_get_field(fields, 'content_type'), 0x16)
+                    # HTTP+TLS 的 Raw 路径只做字段级嵌套，不把明文 HTTP 冒充真实 HTTPS 密文。
+                    content_type = _parse_int(
+                        _get_field(fields, 'content_type'), 0x17 if http_bytes is not None else 0x16
+                    )
                     version = _parse_int(_get_field(fields, 'version'), 0x0303)
-                    tls_payload = _parse_payload(
+                    tls_payload = http_bytes if http_bytes is not None else _parse_payload(
                         _get_field(fields, 'payload'), _is_illegal('TLS', 'payload')
                     )
                     record_length = None
@@ -839,6 +859,13 @@ class ScapyRawSender:
                     else:
                         pkt = pkt / Raw(load=tls_bytes)
                     layers.append({'name': 'TLS Record', 'protocol': 'TLS'})
+
+                elif protocol == 'HTTP':
+                    if http_bytes is None:
+                        raise ValueError('HTTP 报文构建失败')
+                    if 'TLS' not in selected:
+                        pkt = Raw(load=http_bytes) if pkt is None else pkt / Raw(load=http_bytes)
+                    layers.append({'name': 'HTTP', 'protocol': 'HTTP'})
             
             if pkt is None:
                 return {
@@ -855,11 +882,11 @@ class ScapyRawSender:
                     (p for p in ('TCP', 'UDP', 'ICMP') if p in sorted_protocols), None
                 )
                 if transport is None:
-                    uses_tcp = 'DOIP' in sorted_protocols or 'TLS' in sorted_protocols
+                    uses_tcp = any(p in sorted_protocols for p in ('DOIP', 'TLS', 'HTTP'))
                     transport = 'TCP' if uses_tcp else 'UDP'
                     transport_fields = {}
                     if transport == 'TCP':
-                        default_port = 443 if 'TLS' in sorted_protocols else 13400
+                        default_port = 443 if 'TLS' in sorted_protocols else (80 if 'HTTP' in sorted_protocols else 13400)
                         pkt = IP() / TCP(dport=default_port) / pkt
                     else:
                         pkt = IP() / UDP(dport=30490) / pkt

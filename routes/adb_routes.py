@@ -29,11 +29,18 @@ def _target(data):
 @adb_bp.route('/status', methods=['GET'])
 def api_adb_status():
     inventory = adb_listener.list_devices(discover=False)
-    return jsonify({
+    status = inventory.get('status') or adb_listener._status()
+    response = {
         'success': inventory.get('success', False),
         'adb_available': inventory.get('adb_available', False),
-        'status': inventory.get('status') or adb_listener._status(),
-    })
+        'status': status,
+    }
+    if status.get('connected'):
+        interfaces = adb_listener.list_network_interfaces(serial=status.get('serial'))
+        response['interfaces'] = interfaces.get('interfaces', [])
+        if interfaces.get('error'):
+            response['interface_error'] = interfaces['error']
+    return jsonify(response)
 
 
 @adb_bp.route('/devices', methods=['GET'])
@@ -69,6 +76,10 @@ def api_adb_connect():
             'status': connected.get('status') or adb_listener._status(),
         })
 
+    interfaces = adb_listener.list_network_interfaces(serial=connected.get('serial'))
+    if interfaces.get('error'):
+        events.append(f'{interfaces["error"]}（不影响 ADB 连接和握手）')
+
     listener = adb_listener.ensure_listener(
         target_ip,
         target_port,
@@ -86,4 +97,6 @@ def api_adb_connect():
         'events': events,
         'listener': listener,
         'status': listener.get('status') or adb_listener._status(),
+        'interfaces': interfaces.get('interfaces', []),
+        'interface_error': interfaces.get('error'),
     })

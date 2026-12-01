@@ -215,3 +215,68 @@ def test_legacy_generic_sender_cannot_downgrade_tls_to_plain_tcp():
     assert result['success'] is False
     assert '禁止按普通 TCP 明文发送' in result['message']
     plain_tcp_send.assert_not_called()
+
+
+def test_https_socket_sends_http_application_bytes_over_real_tls12(client):
+    """真实本机 TLS 1.2 回环：解密后必须恰好是 HTTP 应用数据。"""
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(('127.0.0.1', 0))
+    listener.listen(1)
+    listener.settimeout(5)
+    port = listener.getsockname()[1]
+    received = []
+    errors = []
+
+    def receive_https_once():
+        try:
+            server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            server_context.minimum_version = ssl.TLSVersion.TLSv1_2
+            server_context.maximum_version = ssl.TLSVersion.TLSv1_2
+            server_context.load_cert_chain(certfile=CERTFILE, keyfile=KEYFILE)
+            connection, _ = listener.accept()
+            with connection:
+                with server_context.wrap_socket(connection, server_side=True) as tls_sock:
+                    tls_sock.settimeout(3)
+                    received.append(tls_sock.recv(65535))
+        except Exception as exc:  # pragma: no cover - 失败由下方断言报告
+            errors.append(exc)
+        finally:
+            listener.close()
+
+    thread = threading.Thread(target=receive_https_once, daemon=True)
+    thread.start()
+    try:
+        expected = (
+            b'GET /secure HTTP/1.1\r\nHost: localhost\r\n'
+            b'Content-Length: 4\r\n\r\nABCD'
+        )
+        assembled = client.post('/api/assemble', json={
+            'protocol': 'HTTP',
+            'fields': {
+                'HTTP.method': 'GET',
+                'HTTP.uri': '/secure',
+                'HTTP.host': 'localhost',
+                'HTTP.payload': 'ABCD',
+            },
+        }).get_json()
+        assert assembled['success'] is True
+        assert bytes(assembled['packet_bytes']) == expected
+        response = client.post('/api/tcp/send', json={
+            'target_ip': '127.0.0.1',
+            'target_port': port,
+            'packet_data': {'payload': expected.hex()},
+            'use_tls': True,
+            'tls_version': '1.2',
+            'insecure': True,
+        })
+    finally:
+        thread.join(timeout=6)
+        listener.close()
+
+    assert not thread.is_alive()
+    assert not errors
+    assert response.status_code == 200
+    assert response.get_json()['success'] is True
+    assert response.get_json()['tls_enabled'] is True
+    assert received == [expected]

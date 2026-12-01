@@ -253,4 +253,188 @@ test.describe('Protocol Tester Web UI', () => {
     expect(attackRequest.conn_id).toBe('tls00001');
     expect(attackRequest.packet_data).toEqual({ payload: 'A1B2C3D4' });
   });
+
+  // 25. HTTP GET 模板只装载四区，发送控制参数保持不变且没有发送/握手请求
+  test('HTTP template loads fields without sending or changing send controls', async ({ page }) => {
+    await page.waitForSelector('[data-testid="template-HTTP_GET"]');
+    await page.locator('[data-testid="target-ip"]').fill('192.168.2.20');
+    await page.locator('[data-testid="target-port"]').fill('8080');
+    await page.locator('[data-testid="send-count"]').fill('7');
+    await page.locator('[data-testid="send-interval"]').fill('333');
+    await page.locator('[data-testid="send-mode-select"]').selectOption('simulate');
+    const before = await page.evaluate(() => ({
+      ip: targetIp.value,
+      port: targetPort.value,
+      nic: nicSelect.value,
+      count: sendCount.value,
+      interval: sendInterval.value,
+      mode: sendModeSelect.value,
+    }));
+    const requests = [];
+    page.on('request', request => requests.push(new URL(request.url()).pathname));
+    await page.locator('[data-testid="template-HTTP_GET"]').click();
+
+    expect(await page.evaluate(() => selectedProtocols)).toEqual(['IP', 'TCP', 'HTTP']);
+    await expect(page.locator('[data-testid="input-legal-HTTP-method"]')).toHaveValue('GET');
+    await expect(page.locator('[data-testid="input-legal-HTTP-uri"]')).toHaveValue('/');
+    await expect(page.locator('[data-testid="input-legal-HTTP-content_length"]')).toHaveValue('auto');
+    expect(await page.evaluate(() => ({
+      ip: targetIp.value,
+      port: targetPort.value,
+      nic: nicSelect.value,
+      count: sendCount.value,
+      interval: sendInterval.value,
+      mode: sendModeSelect.value,
+    }))).toEqual(before);
+    expect(requests.filter(path => [
+      '/api/scapy/send', '/api/tcp/send', '/api/tcp/attack', '/api/tcp/handshake',
+    ].includes(path))).toEqual([]);
+    await expect(page.locator('[data-testid="log-output"]')).toHaveValue(/已装载模板：HTTP GET.*未发送/);
+  });
+
+  // 26. 握手解锁 TLS HELLO，显式模拟发送后还原参考 Record，不重复添加 Record 头
+  test('TLS HELLO template rebuilds exact reference record after explicit simulate send', async ({ page }) => {
+    await page.route('**/api/tcp/handshake', route => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        success: true, conn_id: 'template-conn', state: 'established', tls_enabled: false,
+      }),
+    }));
+    await page.route('**/api/tcp/status/template-conn', route => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, state: 'established' }),
+    }));
+    const helloButton = page.locator('[data-testid="template-TLS_HELLO"]');
+    await expect(helloButton).toBeDisabled();
+    await page.locator('[data-testid="target-port"]').fill('8443');
+    await page.locator('[data-testid="send-mode-select"]').selectOption('simulate');
+    await page.locator('[data-testid="handshake-btn"]').click();
+    await expect(helloButton).toBeEnabled();
+
+    const expectedRecord = await page.evaluate(() => TLS_HELLO_RECORD_HEX);
+    await helloButton.click();
+    await expect(page.locator('[data-testid="target-port"]')).toHaveValue('8443');
+    await expect(page.locator('[data-testid="input-legal-TCP-dstport"]')).toHaveValue('443');
+    await expect(page.locator('[data-testid="field-btn-TLS-length"]')).toHaveClass(/selected/);
+    const responsePromise = page.waitForResponse(response =>
+      response.url().includes('/api/scapy/build-multi') && response.request().method() === 'POST'
+    );
+    await page.locator('[data-testid="send-btn"]').click();
+    const body = await (await responsePromise).json();
+    expect(body.success).toBeTruthy();
+    expect(body.packet_hex.endsWith(expectedRecord)).toBeTruthy();
+    expect(body.packet_hex.endsWith(expectedRecord + expectedRecord)).toBeFalsy();
+  });
+
+  // 27. 目标参数变化和后端连接关闭都会撤销握手并重新置灰
+  test('connection templates relock after target change and backend disconnect', async ({ page }) => {
+    let established = true;
+    await page.route('**/api/tcp/handshake', route => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        success: true, conn_id: 'gate-conn', state: 'established', tls_enabled: false,
+      }),
+    }));
+    await page.route('**/api/tcp/status/gate-conn', route => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, state: established ? 'established' : 'closed' }),
+    }));
+    const urgent = page.locator('[data-testid="template-TCP_URG_FFFF"]');
+    await expect(urgent).toBeDisabled();
+    await page.locator('[data-testid="handshake-btn"]').click();
+    await expect(urgent).toBeEnabled();
+    await urgent.click();
+    await expect(page.locator('[data-testid="input-illegal-TCP-urgent_pointer"]')).toHaveValue('0xFFFF');
+    await expect(page.locator('[data-testid="field-btn-TCP-urgent_pointer"]')).toHaveClass(/selected/);
+
+    await page.locator('[data-testid="target-ip"]').fill('192.168.2.21');
+    await expect(urgent).toBeDisabled();
+    expect(await page.evaluate(() => tcpConnId)).toBeNull();
+    await page.locator('[data-testid="handshake-btn"]').click();
+    await expect(urgent).toBeEnabled();
+    established = false;
+    await expect(urgent).toBeDisabled({ timeout: 7000 });
+    expect(await page.evaluate(() => tcpConnId)).toBeNull();
+  });
+
+  // 28. HTTPS Socket 走 HTTP 组包与 TLS Socket 应用数据路径（浏览器请求拦截，不是真实设备）
+  test('HTTPS socket assembles HTTP then requests TLS application-data send', async ({ page }) => {
+    let assembleRequest;
+    let socketRequest;
+    let rawBuildCalled = false;
+    await page.route('**/api/assemble', async route => {
+      assembleRequest = route.request().postDataJSON();
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, packet_hex: '474554202f20485454502f312e310d0a0d0a' }),
+      });
+    });
+    await page.route('**/api/tcp/send', async route => {
+      socketRequest = route.request().postDataJSON();
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true, total_sent: 18, tls_enabled: true, tls_version: 'TLSv1.2',
+          cipher_suite: 'TEST-CIPHER', message: '浏览器拦截测试',
+        }),
+      });
+    });
+    await page.route('**/api/scapy/build-multi', async route => {
+      rawBuildCalled = true;
+      await route.abort();
+    });
+    await page.locator('[data-testid="template-HTTP_GET"]').click();
+    await page.locator('[data-testid="protocol-btn-TLS"]').click();
+    await page.locator('[data-testid="send-mode-select"]').selectOption('socket');
+    await page.locator('[data-testid="send-btn"]').click();
+
+    await expect.poll(() => socketRequest).toBeTruthy();
+    expect(assembleRequest.protocol).toBe('HTTP');
+    expect(assembleRequest.fields.method).toBe('GET');
+    expect(socketRequest.use_tls).toBeTruthy();
+    expect(socketRequest.packet_data).toEqual({ hex: '474554202f20485454502f312e310d0a0d0a' });
+    expect(rawBuildCalled).toBeFalsy();
+    await expect(page.locator('[data-testid="log-output"]')).toHaveValue(/HTTPS 应用数据已发送/);
+  });
+
+  // 29. ADB 多接口、多 IPv4、无地址占位及内部滚动
+  test('ADB interface list renders addresses and scrolls inside equal-height panel', async ({ page }) => {
+    const interfaces = [
+      { name: 'eth0.10', mac: '02:00:00:00:00:21', ipv4: ['192.168.30.20/24', '192.168.30.21/24'] },
+      { name: 'wlan0', mac: 'aa:bb:cc:dd:ee:ff', ipv4: [] },
+      ...Array.from({ length: 20 }, (_, index) => ({
+        name: `eth${index + 2}`,
+        mac: `02:00:00:00:01:${(index + 2).toString(16).padStart(2, '0')}`,
+        ipv4: [`10.0.${index + 2}.2/24`],
+      })),
+    ];
+    await page.evaluate(items => {
+      renderAdbInterfaces(items);
+      syncAdbPanelHeight();
+    }, interfaces);
+    await expect(page.locator('[data-interface="eth0.10"] .adb-interface-address')).toHaveText([
+      'IPv4 192.168.30.20/24', 'IPv4 192.168.30.21/24',
+    ]);
+    await expect(page.locator('[data-interface="wlan0"]')).toContainText('IPv4 —');
+    const dimensions = await page.evaluate(() => {
+      syncAdbPanelHeight();
+      const list = document.getElementById('adbInterfaceList');
+      return {
+        overflowY: getComputedStyle(list).overflowY,
+        scrollHeight: list.scrollHeight,
+        clientHeight: list.clientHeight,
+        adbHeight: document.querySelector('.adb-assist-panel').getBoundingClientRect().height,
+        sendHeight: document.querySelector('.middle-area > .panel:nth-child(5)').getBoundingClientRect().height,
+      };
+    });
+    expect(dimensions.overflowY).toBe('auto');
+    expect(dimensions.scrollHeight).toBeGreaterThan(dimensions.clientHeight);
+    expect(Math.abs(dimensions.adbHeight - dimensions.sendHeight)).toBeLessThanOrEqual(1);
+  });
 });

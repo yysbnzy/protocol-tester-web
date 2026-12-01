@@ -109,6 +109,8 @@ class SendModeManager:
         
         if protocol == 'TCP':
             return self._send_tcp_socket(target_ip, target_port, packet_bytes, count, interval_ms)
+        if protocol == 'HTTP':
+            return self._send_tcp_socket(target_ip, target_port, packet_bytes, count, interval_ms)
         if protocol == 'TLS':
             return {
                 'success': False,
@@ -421,6 +423,7 @@ class SendModeManager:
             'SOMEIP-SD': [SendMode.SOCKET, SendMode.SIMULATE, SendMode.RAW, SendMode.NPCAP],
             'DOIP': [SendMode.SOCKET, SendMode.SIMULATE, SendMode.RAW, SendMode.NPCAP],
             'TLS': [SendMode.SOCKET, SendMode.SIMULATE, SendMode.RAW, SendMode.NPCAP],
+            'HTTP': [SendMode.SOCKET, SendMode.SIMULATE, SendMode.RAW, SendMode.NPCAP],
         }
         
         modes = mode_map.get(protocol.upper(), [SendMode.SIMULATE, SendMode.RAW])

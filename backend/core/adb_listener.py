@@ -357,6 +357,79 @@ class ADBListenerManager:
     def _valid_interface(interface):
         return bool(interface and re.fullmatch(r'[A-Za-z0-9_.:-]{1,15}', interface))
 
+    def list_network_interfaces(self, serial=None):
+        """只读列出目标机 wlan*/eth* 的 MAC 和全部 IPv4/前缀，不触发 root。"""
+        serial = serial or self.active_serial
+        adb = shutil.which('adb')
+        if not adb:
+            return {'success': False, 'interfaces': [], 'error': '未检测到 adb'}
+        if not serial:
+            return {'success': False, 'interfaces': [], 'error': 'ADB 尚未连接'}
+
+        try:
+            links = self._shell(adb, serial, 'ip -o link show', root=False)
+            addresses = self._shell(adb, serial, 'ip -4 -o addr show', root=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {'success': False, 'interfaces': [], 'error': f'接口信息采集失败：{exc}'}
+
+        if links.returncode != 0:
+            return {
+                'success': False,
+                'interfaces': [],
+                'error': f'接口信息采集失败：{self._shell_output(links) or "ip link 执行失败"}',
+            }
+
+        interfaces = {}
+        current_name = None
+        for line in links.stdout.splitlines():
+            fields = line.split()
+            if not fields:
+                continue
+            # ip -o 通常把 MAC 放在同一条记录；同时兼容接口行与 link/ether 续行。
+            if re.fullmatch(r'\d+:', fields[0]) and len(fields) >= 2:
+                name = fields[1].split('@', 1)[0].rstrip(':')
+                current_name = None
+                if name.startswith(('wlan', 'eth')) and self._valid_interface(name):
+                    current_name = name
+                    interfaces[name] = {'name': name, 'mac': None, 'ipv4': []}
+            if current_name and 'link/ether' in fields:
+                index = fields.index('link/ether')
+                if index + 1 < len(fields):
+                    candidate = fields[index + 1]
+                    if re.fullmatch(r'(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}', candidate):
+                        interfaces[current_name]['mac'] = candidate.lower()
+
+        address_error = None
+        if addresses.returncode != 0:
+            address_error = self._shell_output(addresses) or 'ip -4 addr 执行失败'
+        else:
+            for line in addresses.stdout.splitlines():
+                fields = line.split()
+                if len(fields) < 4:
+                    continue
+                name = fields[1].split('@', 1)[0].rstrip(':')
+                if name not in interfaces:
+                    continue
+                for index, field in enumerate(fields):
+                    if field != 'inet' or index + 1 >= len(fields):
+                        continue
+                    try:
+                        address = str(ipaddress.IPv4Interface(fields[index + 1]))
+                    except ipaddress.AddressValueError:
+                        continue
+                    if address not in interfaces[name]['ipv4']:
+                        interfaces[name]['ipv4'].append(address)
+
+        ordered = []
+        for name in sorted(interfaces):
+            item = interfaces[name]
+            item['ipv4'].sort(key=lambda value: ipaddress.IPv4Interface(value))
+            ordered.append(item)
+        result = {'success': True, 'interfaces': ordered}
+        if address_error:
+            result['error'] = f'IPv4 采集失败：{address_error}'
+        return result
+
     def _device_interfaces(self, adb, serial, target_ip, source_ip, use_root):
         """目标 IP 决定入接口，到 PC 源地址的实际路由决定出接口。"""
         addresses = self._shell(adb, serial, 'ip -4 -o addr show', root=use_root)

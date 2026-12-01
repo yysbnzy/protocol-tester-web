@@ -31,129 +31,7 @@
             addLog('[NIC] 网卡列表已刷新');
         }
 
-        // 选择协议 (跨层多选，同层单选)
-        function toggleProtocol(protocol) {
-            const layer = protocolLayers[protocol];
-            const index = selectedProtocols.indexOf(protocol);
-            
-            // ========== 统一的协议层级逻辑 ==========
-            
-            // 定义层级关系
-            const layerOrder = {
-                'datalink': 1,   // ARP
-                'network': 2,    // IP, ICMP
-                'transport': 3,  // TCP, UDP
-                'application': 4 // SOMEIP, SOMEIP-SD, DOIP
-            };
-            
-            // 获取当前选中协议的最高层级
-            let currentMaxLayer = 1;
-            selectedProtocols.forEach(p => {
-                const l = layerOrder[protocolLayers[p]] || 1;
-                if (l > currentMaxLayer) currentMaxLayer = l;
-            });
-            
-            // 获取要选择的协议的层级
-            const targetLayer = layerOrder[layer] || 1;
-            
-            if (index > -1) {
-                // ========== 取消选择 ==========
-                if (selectedProtocols.length > 1) {
-                    selectedProtocols.splice(index, 1);
-                    
-                    // 取消 SOMEIP-SD 时，同时取消 UDP
-                    if (protocol === 'SOMEIP-SD') {
-                        const udpIndex = selectedProtocols.indexOf('UDP');
-                        if (udpIndex > -1) {
-                            selectedProtocols.splice(udpIndex, 1);
-                        }
-                    }
-                }
-            } else {
-                // ========== 选择新协议 ==========
-                
-                // 规则1: 如果已有高层协议(应用层/传输层)，选择ICMP(网络层)时，清除所有高层
-                if (protocol === 'ICMP' && currentMaxLayer > 2) {
-                    selectedProtocols = selectedProtocols.filter(p => {
-                        const pLayer = layerOrder[protocolLayers[p]] || 1;
-                        return pLayer <= 2; // 只保留数据链路层和网络层
-                    });
-                }
-                
-                // 规则2: 如果已有ICMP，选择高层协议时，自动取消ICMP
-                if (targetLayer > 2 && selectedProtocols.includes('ICMP')) {
-                    const icmpIndex = selectedProtocols.indexOf('ICMP');
-                    if (icmpIndex > -1) {
-                        selectedProtocols.splice(icmpIndex, 1);
-                    }
-                }
-                
-                // 规则3: 同层单选 - 移除同层的其他协议
-                selectedProtocols = selectedProtocols.filter(p => protocolLayers[p] !== layer);
-                if (protocol === 'TLS') {
-                    selectedProtocols = selectedProtocols.filter(p => p !== 'ARP');
-                }
-                
-                // 添加新协议
-                selectedProtocols.push(protocol);
-                
-                // 规则4: 选应用层(SOMEIP/DOIP/SOMEIP-SD)时，自动添加IP
-                if (targetLayer === 4 && !selectedProtocols.includes('IP')) {
-                    selectedProtocols.push('IP');
-                }
-                
-                // 规则5: 选传输层(TCP/UDP)或ICMP时，自动添加IP
-                if ((protocol === 'TCP' || protocol === 'UDP' || protocol === 'ICMP') && !selectedProtocols.includes('IP')) {
-                    selectedProtocols.push('IP');
-                }
-                
-                // 规则6: SOMEIP-SD 特殊处理 - 只保留UDP，清除TCP
-                if (protocol === 'SOMEIP-SD') {
-                    // 清除TCP
-                    const tcpIndex = selectedProtocols.indexOf('TCP');
-                    if (tcpIndex > -1) {
-                        selectedProtocols.splice(tcpIndex, 1);
-                    }
-                    // 添加UDP（如果不存在）
-                    if (!selectedProtocols.includes('UDP')) {
-                        selectedProtocols.push('UDP');
-                    }
-                    showToast('SOME/IP-SD 依赖 UDP 传输，已自动选中 UDP 协议', 2000);
-                }
-                
-                // 规则7: TLS 只使用 TCP；Record 组包不代表完成 TLS 加密握手。
-                if (protocol === 'TLS') {
-                    const udpIndex = selectedProtocols.indexOf('UDP');
-                    if (udpIndex > -1) selectedProtocols.splice(udpIndex, 1);
-                    if (!selectedProtocols.includes('TCP')) selectedProtocols.push('TCP');
-                    const tcpPortInput = document.getElementById('legal-TCP-dstport');
-                    if (tcpPortInput && tcpPortInput.value === '80') tcpPortInput.value = '443';
-                    const targetPortInput = document.getElementById('targetPort');
-                    if (targetPortInput && targetPortInput.value === '80') targetPortInput.value = '443';
-                    showToast('TLS 使用 TCP，已自动选择 TCP；Socket 执行真实 TLS 握手，Raw/Npcap 仅组包', 3500);
-                }
-
-                // 规则8: SOMEIP/DOIP 提示需要传输层
-                if (protocol === 'SOMEIP' || protocol === 'DOIP') {
-                    const hasTCP = selectedProtocols.includes('TCP');
-                    const hasUDP = selectedProtocols.includes('UDP');
-                    if (!hasTCP && !hasUDP) {
-                        showToast(`${protocol} 需要选择传输层协议（TCP或UDP），请手动选择`, 3000);
-                    }
-                }
-            }
-            
-            // 更新按钮样式
-            document.querySelectorAll('.protocol-btn').forEach(btn => {
-                btn.classList.toggle('active', selectedProtocols.includes(btn.dataset.protocol));
-            });
-
-            // 清除字段状态并重新渲染
-            fieldStates = {};
-            renderFieldButtons();
-            
-            console.log('[Protocol] Selected:', selectedProtocols);
-        }
+        // 协议选择统一由 protocol.js 提供，避免后加载副本覆盖。
 
         // 显示提示弹窗
         function assemblePacket() {
@@ -166,6 +44,77 @@
         // 存储连接 ID 与安全状态，避免把 TLS 应用数据写进普通 TCP 连接。
         let tcpConnId = null;
         let tcpConnectionInfo = null;
+        let tcpConnectionContext = null;
+        let connectionStatusTimer = null;
+        let connectionStatusPending = false;
+
+        function getConnectionContextKey() {
+            return JSON.stringify({
+                targetIp: document.getElementById('targetIp')?.value.trim() || '',
+                targetPort: document.getElementById('targetPort')?.value || '',
+                nic: document.getElementById('nicSelect')?.value || '',
+                mode: document.getElementById('sendModeSelect')?.value || '',
+            });
+        }
+
+        function updateConnectionDependentUi() {
+            if (typeof updateQuickTemplateStates === 'function') updateQuickTemplateStates();
+        }
+
+        function stopConnectionStatusMonitor() {
+            if (connectionStatusTimer) clearInterval(connectionStatusTimer);
+            connectionStatusTimer = null;
+            connectionStatusPending = false;
+        }
+
+        function invalidateConnection(reason = '', logReason = true) {
+            const previousConnId = tcpConnId;
+            tcpConnId = null;
+            tcpConnectionInfo = null;
+            tcpConnectionContext = null;
+            stopConnectionStatusMonitor();
+            document.getElementById('handshakeBtn')?.classList.remove('connected');
+            updateConnectionDependentUi();
+            if (previousConnId && reason && logReason) {
+                addLog(`[TCP] 连接状态已失效：${reason}，请重新一键握手`);
+            }
+        }
+
+        function startConnectionStatusMonitor() {
+            stopConnectionStatusMonitor();
+            connectionStatusTimer = setInterval(async () => {
+                if (!tcpConnId || connectionStatusPending) return;
+                if (tcpConnectionContext !== getConnectionContextKey()) {
+                    invalidateConnection('目标 IP、端口、网卡或发送模式已改变');
+                    return;
+                }
+                connectionStatusPending = true;
+                const monitoringConnId = tcpConnId;
+                try {
+                    const response = await fetch(`/api/tcp/status/${encodeURIComponent(monitoringConnId)}`);
+                    const status = await response.json();
+                    if (tcpConnId !== monitoringConnId) return;
+                    if (!response.ok || !status || status.state !== 'established') {
+                        invalidateConnection('后端连接已关闭或状态异常');
+                    }
+                } catch (error) {
+                    if (tcpConnId === monitoringConnId) {
+                        invalidateConnection(`无法读取后端连接状态：${error.message}`);
+                    }
+                } finally {
+                    connectionStatusPending = false;
+                }
+            }, 2000);
+        }
+
+        function activateConnection(result) {
+            tcpConnId = result.conn_id;
+            tcpConnectionInfo = result;
+            tcpConnectionContext = getConnectionContextKey();
+            document.getElementById('handshakeBtn')?.classList.add('connected');
+            updateConnectionDependentUi();
+            startConnectionStatusMonitor();
+        }
 
         // 发送报文
         async function sendPacket() {
@@ -187,6 +136,87 @@
                 && selectedProtocols.includes('TCP')
                 && selectedProtocols.includes('TLS')
                 && selectedProtocols.every(p => ['ARP', 'IP', 'TCP', 'TLS'].includes(p));
+            const isSocketHttpStack = mode === 'socket'
+                && selectedProtocols.includes('TCP')
+                && selectedProtocols.includes('HTTP')
+                && selectedProtocols.every(p => ['ARP', 'IP', 'TCP', 'TLS', 'HTTP'].includes(p));
+
+            // HTTP/HTTPS Socket 复用已有 TCP/TLS 连接；线上字节由后端 HTTP 组包器生成。
+            if (isSocketHttpStack) {
+                const useTls = selectedProtocols.includes('TLS');
+                const protocolName = useTls ? 'HTTPS' : 'HTTP';
+                if (tcpConnId && Boolean(tcpConnectionInfo?.tls_enabled) !== useTls) {
+                    addLog(`[${protocolName}] ✗ 当前握手连接的安全状态不匹配，请先断开后重新一键握手`);
+                    return;
+                }
+                try {
+                    const httpFields = buildPacketData('HTTP', illegalFields);
+                    const httpIllegalFields = illegalFields
+                        .filter(field => field.startsWith('HTTP.'));
+                    if (illegalFields.includes(PAYLOAD_FIELD)) httpIllegalFields.push('HTTP.payload');
+                    const buildResponse = await fetch('/api/assemble', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            protocol: 'HTTP',
+                            fields: httpFields,
+                            illegal_fields: httpIllegalFields,
+                        })
+                    });
+                    const buildResult = await buildResponse.json();
+                    if (!buildResult.success) {
+                        addLog(`[${protocolName}] ✗ 构建失败 - ${buildResult.error || '未知错误'}`);
+                        return;
+                    }
+                    addLog(`[发送请求] ${protocolName} 应用数据 - 次数:${count} 间隔:${interval}ms，模式:socket`);
+                    if (useTls) addLog('[HTTPS] HTTP 字节由已建立的 TLS Socket 加密，Raw Record 字段不参与加密连接');
+
+                    const socketPayload = { hex: buildResult.packet_hex };
+                    let response;
+                    if (tcpConnId) {
+                        response = await fetch('/api/tcp/attack', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                conn_id: tcpConnId,
+                                packet_data: socketPayload,
+                                count,
+                                interval,
+                                target_ip: targetIp,
+                                target_port: targetPort,
+                                mode,
+                                interface: nic,
+                            })
+                        });
+                    } else {
+                        response = await fetch('/api/tcp/send', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                target_ip: targetIp,
+                                target_port: targetPort,
+                                mode,
+                                interface: nic,
+                                count,
+                                interval_ms: interval,
+                                use_tls: useTls,
+                                verify_tls: false,
+                                packet_data: socketPayload,
+                            })
+                        });
+                    }
+                    const result = await response.json();
+                    if (result.success) {
+                        addLog(`[发送] ✓ ${protocolName} 应用数据已发送 - ${result.total_sent || 0} bytes`);
+                        if (result.tls_version) addLog(`[TLS] ${result.tls_version} / ${result.cipher_suite}`);
+                    } else {
+                        addLog(`[发送] ✗ ${protocolName} 失败 - ${result.message || result.error || '未知错误'}`);
+                    }
+                } catch (error) {
+                    addLog(`[发送] ✗ HTTP Socket 错误 - ${error.message}`);
+                }
+                return;
+            }
 
             // TLS Socket 发送应用数据，由 SSL Socket 生成并加密 Record；不再复用页面自组 Record。
             if (isSocketTlsStack) {
@@ -591,11 +621,7 @@
                     
                     const result = await response.json();
                     if (result.success) {
-                        tcpConnId = null;
-                        tcpConnectionInfo = null;
-                        if (handshakeBtn) {
-                            handshakeBtn.classList.remove('connected');
-                        }
+                        invalidateConnection('', false);
                         addLog(`[TCP握手] ✓ 已断开连接`);
                         refreshAdbStatus();
                     } else {
@@ -630,12 +656,7 @@
                 (result.preparation || []).forEach(message => addLog(`[ADB监听] ${message}`));
                 if (result.adb_status) updateAdbStatus(result.adb_status);
                 if (result.success) {
-                    tcpConnId = result.conn_id;
-                    tcpConnectionInfo = result;
-                    // 更新按钮状态为已连接（黄色高亮）
-                    if (handshakeBtn) {
-                        handshakeBtn.classList.add('connected');
-                    }
+                    activateConnection(result);
                     addLog(`[TCP握手] ✓ 成功 - 连接ID: ${result.conn_id}, 状态: ${result.state}`);
                     if (result.source_ip) {
                         addLog(`[TCP握手] 源地址: ${result.source_ip}，网卡: ${nic}`);

@@ -4,6 +4,7 @@
             renderValueInputs();
             updateValuesDisplay(); // 确保只显示选中的协议字段
             bindEvents();
+            initQuickTemplates();
             loadNics(); // Load NICs dynamically
             
             // 后台加载默认值（不阻塞 UI 初始化）
@@ -66,18 +67,29 @@
             };
 
             // 网卡选择 - 修复：使用addEventListener
+            const invalidateChangedConnection = () => {
+                if (tcpConnId) invalidateConnection('目标 IP、端口、网卡或发送模式已改变');
+            };
+            ['targetIp', 'targetPort'].forEach(id => {
+                const input = document.getElementById(id);
+                if (input) input.addEventListener('input', invalidateChangedConnection);
+            });
+
             const nicSelect = document.getElementById('nicSelect');
             if (nicSelect) {
                 nicSelect.addEventListener('change', updateNicInfo);
+                nicSelect.addEventListener('change', invalidateChangedConnection);
             }
 
             // 发送模式选择
             const sendModeSelect = document.getElementById('sendModeSelect');
             if (sendModeSelect) {
                 sendModeSelect.addEventListener('change', updateSendModeText);
+                sendModeSelect.addEventListener('change', invalidateChangedConnection);
                 // 初始化时立即更新一次
                 updateSendModeText();
             }
+            requestAnimationFrame(syncAdbPanelHeight);
         }
 
 // --- unknown classified blocks ---

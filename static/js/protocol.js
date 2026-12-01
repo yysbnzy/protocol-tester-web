@@ -3,7 +3,7 @@ const PAYLOAD_FIELD = 'Payload.payload';
 // 独立 Payload 只归属于当前协议栈的最内层，避免在多层报文中重复拼接。
 function getPayloadProtocol() {
     if (selectedProtocols.includes('SOMEIP-SD')) return null;
-    return ['TLS', 'DOIP', 'SOMEIP', 'TCP', 'UDP', 'ICMP', 'IP']
+    return ['HTTP', 'TLS', 'DOIP', 'SOMEIP', 'TCP', 'UDP', 'ICMP', 'IP']
         .find(protocol => selectedProtocols.includes(protocol)) || null;
 }
 
@@ -41,7 +41,7 @@ function renderFieldButtons() {
             });
             
             // Fixed protocol order
-            const protocolOrder = ['ARP', 'IP', 'ICMP', 'TCP', 'UDP', 'SOMEIP', 'SOMEIP-SD', 'DOIP', 'TLS'];
+            const protocolOrder = ['ARP', 'IP', 'ICMP', 'TCP', 'UDP', 'TLS', 'HTTP', 'SOMEIP', 'SOMEIP-SD', 'DOIP'];
             
             // Display fields in fixed protocol order
             protocolOrder.forEach(protocol => {
@@ -270,8 +270,9 @@ function createFieldGroup(protocol, type) {
                     }
                     input.value = defaultValue;
                 } else {
-                    input = document.createElement(field === PAYLOAD_FIELD ? 'textarea' : 'input');
-                    if (field !== PAYLOAD_FIELD) input.type = 'text';
+                    const useTextarea = field === PAYLOAD_FIELD || field === 'HTTP.headers';
+                    input = document.createElement(useTextarea ? 'textarea' : 'input');
+                    if (!useTextarea) input.type = 'text';
                     input.dataset.protocol = protocol;
                     input.dataset.field = fieldShort;
 
@@ -293,7 +294,7 @@ function createFieldGroup(protocol, type) {
                     input.title = '支持 HEX、hex: 和 ascii: 前缀；非法模式下的非 HEX 文本按 UTF-8 字节发送';
                 }
                 if (field === PAYLOAD_FIELD) input.wrap = 'soft';
-                if (['length', 'payload_len', 'total_len'].includes(fieldShort)) {
+                if (['length', 'payload_len', 'total_len', 'content_length'].includes(fieldShort)) {
                     input.title = '合法发送时自动按真实报文计算；选中为非法字段后使用填写的值';
                     if (type === 'legal') {
                         input.readOnly = true;
@@ -309,127 +310,92 @@ function createFieldGroup(protocol, type) {
         }
 
 function toggleProtocol(protocol) {
-            const layer = protocolLayers[protocol];
-            const index = selectedProtocols.indexOf(protocol);
-            
-            // ========== 统一的协议层级逻辑 ==========
-            
-            // 定义层级关系
-            const layerOrder = {
-                'datalink': 1,   // ARP
-                'network': 2,    // IP, ICMP
-                'transport': 3,  // TCP, UDP
-                'application': 4 // SOMEIP, SOMEIP-SD, DOIP
-            };
-            
-            // 获取当前选中协议的最高层级
-            let currentMaxLayer = 1;
-            selectedProtocols.forEach(p => {
-                const l = layerOrder[protocolLayers[p]] || 1;
-                if (l > currentMaxLayer) currentMaxLayer = l;
-            });
-            
-            // 获取要选择的协议的层级
-            const targetLayer = layerOrder[layer] || 1;
-            
-            if (index > -1) {
-                // ========== 取消选择 ==========
-                if (selectedProtocols.length > 1) {
-                    selectedProtocols.splice(index, 1);
-                    
-                    // 取消 SOMEIP-SD 时，同时取消 UDP
-                    if (protocol === 'SOMEIP-SD') {
-                        const udpIndex = selectedProtocols.indexOf('UDP');
-                        if (udpIndex > -1) {
-                            selectedProtocols.splice(udpIndex, 1);
-                        }
-                    }
-                }
-            } else {
-                // ========== 选择新协议 ==========
-                
-                // 规则1: 如果已有高层协议(应用层/传输层)，选择ICMP(网络层)时，清除所有高层
-                if (protocol === 'ICMP' && currentMaxLayer > 2) {
-                    selectedProtocols = selectedProtocols.filter(p => {
-                        const pLayer = layerOrder[protocolLayers[p]] || 1;
-                        return pLayer <= 2; // 只保留数据链路层和网络层
-                    });
-                }
-                
-                // 规则2: 如果已有ICMP，选择高层协议时，自动取消ICMP
-                if (targetLayer > 2 && selectedProtocols.includes('ICMP')) {
-                    const icmpIndex = selectedProtocols.indexOf('ICMP');
-                    if (icmpIndex > -1) {
-                        selectedProtocols.splice(icmpIndex, 1);
-                    }
-                }
-                
-                // 规则3: 同层单选 - 移除同层的其他协议
-                selectedProtocols = selectedProtocols.filter(p => protocolLayers[p] !== layer);
-                if (protocol === 'TLS') {
-                    selectedProtocols = selectedProtocols.filter(p => p !== 'ARP');
-                }
-                
-                // 添加新协议
-                selectedProtocols.push(protocol);
-                
-                // 规则4: 选应用层(SOMEIP/DOIP/SOMEIP-SD)时，自动添加IP
-                if (targetLayer === 4 && !selectedProtocols.includes('IP')) {
-                    selectedProtocols.push('IP');
-                }
-                
-                // 规则5: 选传输层(TCP/UDP)或ICMP时，自动添加IP
-                if ((protocol === 'TCP' || protocol === 'UDP' || protocol === 'ICMP') && !selectedProtocols.includes('IP')) {
-                    selectedProtocols.push('IP');
-                }
-                
-                // 规则6: SOMEIP-SD 特殊处理 - 只保留UDP，清除TCP
-                if (protocol === 'SOMEIP-SD') {
-                    // 清除TCP
-                    const tcpIndex = selectedProtocols.indexOf('TCP');
-                    if (tcpIndex > -1) {
-                        selectedProtocols.splice(tcpIndex, 1);
-                    }
-                    // 添加UDP（如果不存在）
-                    if (!selectedProtocols.includes('UDP')) {
-                        selectedProtocols.push('UDP');
-                    }
-                    showToast('SOME/IP-SD 依赖 UDP 传输，已自动选中 UDP 协议', 2000);
-                }
-                
-                // 规则7: TLS 只使用 TCP；Record 组包不代表完成 TLS 加密握手。
-                if (protocol === 'TLS') {
-                    const udpIndex = selectedProtocols.indexOf('UDP');
-                    if (udpIndex > -1) selectedProtocols.splice(udpIndex, 1);
-                    if (!selectedProtocols.includes('TCP')) selectedProtocols.push('TCP');
-                    const tcpPortInput = document.getElementById('legal-TCP-dstport');
-                    if (tcpPortInput && tcpPortInput.value === '80') tcpPortInput.value = '443';
-                    const targetPortInput = document.getElementById('targetPort');
-                    if (targetPortInput && targetPortInput.value === '80') targetPortInput.value = '443';
-                    showToast('TLS 使用 TCP，已自动选择 TCP；Socket 执行真实 TLS 握手，Raw/Npcap 仅组包', 3500);
-                }
+    const layer = protocolLayers[protocol];
+    const index = selectedProtocols.indexOf(protocol);
+    const layerOrder = {
+        datalink: 1,
+        network: 2,
+        transport: 3,
+        'session-presentation': 4,
+        application: 5,
+    };
 
-                // 规则8: SOMEIP/DOIP 提示需要传输层
-                if (protocol === 'SOMEIP' || protocol === 'DOIP') {
-                    const hasTCP = selectedProtocols.includes('TCP');
-                    const hasUDP = selectedProtocols.includes('UDP');
-                    if (!hasTCP && !hasUDP) {
-                        showToast(`${protocol} 需要选择传输层协议（TCP或UDP），请手动选择`, 3000);
-                    }
-                }
-            }
-            
-            // 更新按钮样式
-            document.querySelectorAll('.protocol-btn').forEach(btn => {
-                btn.classList.toggle('active', selectedProtocols.includes(btn.dataset.protocol));
-            });
-
-            // 清除字段状态并重新渲染
-            fieldStates = {};
-            renderFieldButtons();
-            
-            console.log('[Protocol] Selected:', selectedProtocols);
+    if (index > -1) {
+        if (selectedProtocols.length > 1) selectedProtocols.splice(index, 1);
+        if (protocol === 'SOMEIP-SD') {
+            selectedProtocols = selectedProtocols.filter(item => item !== 'UDP');
         }
+        if (protocol === 'TLS' && selectedProtocols.includes('HTTP')) {
+            const targetPortInput = document.getElementById('targetPort');
+            if (targetPortInput?.value === '443') targetPortInput.value = '80';
+        }
+    } else {
+        const currentMaxLayer = selectedProtocols.reduce((maximum, item) => {
+            return Math.max(maximum, layerOrder[protocolLayers[item]] || 1);
+        }, 1);
+        const targetLayer = layerOrder[layer] || 1;
+
+        if (protocol === 'ICMP' && currentMaxLayer > 2) {
+            selectedProtocols = selectedProtocols.filter(item => (layerOrder[protocolLayers[item]] || 1) <= 2);
+        }
+        if (targetLayer > 2) {
+            selectedProtocols = selectedProtocols.filter(item => item !== 'ICMP');
+        }
+
+        // 同一 OSI 分组仍单选；TLS 单独属于 L5/L6，仅允许与 HTTP 组合。
+        selectedProtocols = selectedProtocols.filter(item => protocolLayers[item] !== layer);
+        if (protocol === 'TLS') {
+            selectedProtocols = selectedProtocols.filter(item => item !== 'ARP' && item !== 'UDP');
+            selectedProtocols = selectedProtocols.filter(item => item === 'HTTP' || protocolLayers[item] !== 'application');
+        }
+        if (protocol === 'HTTP') {
+            selectedProtocols = selectedProtocols.filter(item => item !== 'ARP' && item !== 'UDP');
+        }
+        if (['SOMEIP', 'SOMEIP-SD', 'DOIP'].includes(protocol)) {
+            selectedProtocols = selectedProtocols.filter(item => item !== 'TLS');
+        }
+        selectedProtocols.push(protocol);
+
+        if (targetLayer >= 3 && !selectedProtocols.includes('IP')) selectedProtocols.push('IP');
+        if (['HTTP', 'TLS'].includes(protocol) && !selectedProtocols.includes('TCP')) selectedProtocols.push('TCP');
+
+        const tcpPortInput = document.getElementById('legal-TCP-dstport');
+        const targetPortInput = document.getElementById('targetPort');
+        if (protocol === 'HTTP') {
+            const useTls = selectedProtocols.includes('TLS');
+            const fromPort = useTls ? '80' : '443';
+            const toPort = useTls ? '443' : '80';
+            if (tcpPortInput?.value === fromPort) tcpPortInput.value = toPort;
+            if (targetPortInput?.value === fromPort) targetPortInput.value = toPort;
+            showToast(`HTTP 已自动选择 IPv4/TCP${useTls ? '，与 TLS 组合为 HTTPS' : ''}`, 2500);
+        }
+        if (protocol === 'TLS') {
+            if (tcpPortInput?.value === '80') tcpPortInput.value = '443';
+            if (targetPortInput?.value === '80') targetPortInput.value = '443';
+            if (selectedProtocols.includes('HTTP')) {
+                const contentType = document.getElementById('legal-TLS-content_type');
+                if (contentType) contentType.value = '0x17 (Application Data)';
+            }
+            showToast('TLS 使用 TCP；Socket 执行真实 TLS 握手，Raw/Npcap 仅组包', 3500);
+        }
+        if (protocol === 'SOMEIP-SD') {
+            selectedProtocols = selectedProtocols.filter(item => item !== 'TCP');
+            if (!selectedProtocols.includes('UDP')) selectedProtocols.push('UDP');
+            showToast('SOME/IP-SD 依赖 UDP 传输，已自动选中 UDP 协议', 2000);
+        }
+        if (['SOMEIP', 'DOIP'].includes(protocol)
+            && !selectedProtocols.some(item => ['TCP', 'UDP'].includes(item))) {
+            showToast(`${protocol} 需要选择传输层协议（TCP或UDP），请手动选择`, 3000);
+        }
+    }
+
+    document.querySelectorAll('.protocol-btn').forEach(btn => {
+        btn.classList.toggle('active', selectedProtocols.includes(btn.dataset.protocol));
+    });
+    fieldStates = {};
+    renderFieldButtons();
+    console.log('[Protocol] Selected:', selectedProtocols);
+}
 
 function toggleField(field) {
             legalSendMode = false;

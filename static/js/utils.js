@@ -113,7 +113,7 @@
         const protocolFields = {
             'ARP': ['ARP.opcode', 'ARP.dst.hw_mac', 'ARP.dst_ip'],
             'IP': ['IP.version', 'IP.tos', 'IP.total_len', 'IP.id', 'IP.ttl', 'IP.checksum', 'IP.src', 'IP.dst'],
-            'TCP': ['TCP.srcport', 'TCP.dstport', 'TCP.seq', 'TCP.ack', 'TCP.flags', 'TCP.window_size', 'TCP.checksum', 'TCP.options'],
+            'TCP': ['TCP.srcport', 'TCP.dstport', 'TCP.seq', 'TCP.ack', 'TCP.flags', 'TCP.window_size', 'TCP.checksum', 'TCP.urgent_pointer', 'TCP.options'],
             'UDP': ['UDP.srcport', 'UDP.dstport', 'UDP.length', 'UDP.checksum'],
             'ICMP': ['ICMP.type', 'ICMP.code', 'ICMP.checksum', 'ICMP.id', 'ICMP.seq'],
             'SOMEIP': ['SOMEIP.service', 'SOMEIP.method', 'SOMEIP.length', 'SOMEIP.client', 'SOMEIP.session',
@@ -121,6 +121,7 @@
             'SOMEIP-SD': ['SOMEIP-SD.service', 'SOMEIP-SD.method', 'SOMEIP-SD.length', 'SOMEIP-SD.client', 'SOMEIP-SD.session', 'SOMEIP-SD.proto_ver', 'SOMEIP-SD.iface_ver', 'SOMEIP-SD.msg_type', 'SOMEIP-SD.retcode', 'SOMEIP-SD.flags', 'SOMEIP-SD.entry_type', 'SOMEIP-SD.sd_service_id', 'SOMEIP-SD.instance_id', 'SOMEIP-SD.ttl', 'SOMEIP-SD.option_type'],
             'DOIP': ['DOIP.version', 'DOIP.inv_version', 'DOIP.payload_type', 'DOIP.payload_len'],
             'TLS': ['TLS.content_type', 'TLS.version', 'TLS.length'],
+            'HTTP': ['HTTP.message_type', 'HTTP.method', 'HTTP.uri', 'HTTP.version', 'HTTP.status_code', 'HTTP.reason', 'HTTP.start_line', 'HTTP.host', 'HTTP.content_length', 'HTTP.content_type', 'HTTP.connection', 'HTTP.transfer_encoding', 'HTTP.headers'],
             'Payload': ['Payload.payload']
         };
 
@@ -130,7 +131,7 @@
                    'IP.src': '192.168.1.100', 'IP.dst': '192.168.1.1', 'IP.payload': ''},
             'TCP': {'TCP.srcport': '8080', 'TCP.dstport': '80', 'TCP.seq': '0',
                    'TCP.ack': '0', 'TCP.flags': '0x02 (SYN)', 'TCP.window_size': '65535', 'TCP.checksum': '0x0000',
-                   'TCP.options': '0x020405b4', 'TCP.payload': ''},  // MSS = 1460
+                   'TCP.urgent_pointer': '0', 'TCP.options': '0x020405b4', 'TCP.payload': ''},  // MSS = 1460
             'UDP': {'UDP.srcport': '12345', 'UDP.dstport': '53', 'UDP.length': 'auto', 'UDP.checksum': '0x0000', 'UDP.payload': ''},
             'ARP': {'ARP.opcode': '0x0001 (Request)', 'ARP.dst.hw_mac': '00:00:00:00:00:00', 'ARP.dst_ip': '192.168.1.1'},
             'ICMP': {'ICMP.type': '8 (Echo Request)', 'ICMP.code': '0', 'ICMP.checksum': '0x0000', 'ICMP.id': '0x1234', 'ICMP.seq': '1', 'ICMP.payload': ''},
@@ -142,7 +143,14 @@
                       'SOMEIP-SD.retcode': '0x00 (E_OK)', 'SOMEIP-SD.payload': '-payload-sd-', 'SOMEIP-SD.flags': '0xC0', 'SOMEIP-SD.entry_type': '0x01 (Offer)',
                       'SOMEIP-SD.sd_service_id': '0x1234', 'SOMEIP-SD.instance_id': '0x0001', 'SOMEIP-SD.ttl': '3', 'SOMEIP-SD.option_type': '0x04 (IPv4 Endpoint)'},
             'DOIP': {'DOIP.version': '0x02', 'DOIP.inv_version': '0xFD', 'DOIP.payload_type': '0x0001', 'DOIP.payload_len': 'auto', 'DOIP.payload': '0x00'},
-            'TLS': {'TLS.content_type': '0x16 (Handshake)', 'TLS.version': '0x0303', 'TLS.length': 'auto', 'TLS.payload': ''}
+            'TLS': {'TLS.content_type': '0x16 (Handshake)', 'TLS.version': '0x0303', 'TLS.length': 'auto', 'TLS.payload': ''},
+            'HTTP': {
+                'HTTP.message_type': 'Request', 'HTTP.method': 'GET', 'HTTP.uri': '/',
+                'HTTP.version': 'HTTP/1.1', 'HTTP.status_code': '200', 'HTTP.reason': 'OK',
+                'HTTP.start_line': '', 'HTTP.host': '192.168.1.1', 'HTTP.content_length': 'auto',
+                'HTTP.content_type': 'text/plain', 'HTTP.connection': 'keep-alive',
+                'HTTP.transfer_encoding': '', 'HTTP.headers': '', 'HTTP.payload': '',
+            },
         };
 
 
@@ -247,7 +255,7 @@
                    'IP.ttl': '0', 'IP.checksum': '0xFFFF', 'IP.src': '999.999.999.999', 'IP.dst': '256.256.256.256', 'IP.payload': 'INVALID'},
             'TCP': {'TCP.srcport': '99999', 'TCP.dstport': '0', 'TCP.seq': '0xFFFFFFFF',
                    'TCP.ack': '0xFFFFFFFF', 'TCP.flags': '0xFF (INVALID)', 'TCP.window_size': '0', 'TCP.checksum': '0xFFFF',
-                   'TCP.options': 'INVALID_OPTIONS_DATA', 'TCP.payload': 'INVALID'},
+                   'TCP.urgent_pointer': '0xFFFF', 'TCP.options': 'INVALID_OPTIONS_DATA', 'TCP.payload': 'INVALID'},
             'UDP': {'UDP.srcport': '0', 'UDP.dstport': '99999', 'UDP.length': '0', 'UDP.checksum': '0xFFFF', 'UDP.payload': 'INVALID'},
             'ARP': {'ARP.opcode': '0xFFFF (INVALID)', 'ARP.dst.hw_mac': 'INVALID_MAC', 'ARP.dst_ip': '999.999.999.999'},
             'ICMP': {'ICMP.type': '255 (INVALID)', 'ICMP.code': '255', 'ICMP.checksum': '0xFFFF', 'ICMP.id': '0xFFFF', 'ICMP.seq': '65535', 'ICMP.payload': 'INVALID'},
@@ -260,7 +268,16 @@
                       'SOMEIP-SD.entry_type': '0xFF (INVALID)', 'SOMEIP-SD.sd_service_id': '0xFFFF', 'SOMEIP-SD.instance_id': '0xFFFF',
                       'SOMEIP-SD.ttl': '0xFFFFFF', 'SOMEIP-SD.option_type': '0xFF (INVALID)'},
             'DOIP': {'DOIP.version': '0xFF', 'DOIP.inv_version': '0x00', 'DOIP.payload_type': '0xFFFF', 'DOIP.payload_len': '0', 'DOIP.payload': 'INVALID'},
-            'TLS': {'TLS.content_type': '0xFF (INVALID)', 'TLS.version': '0xFFFF', 'TLS.length': '0', 'TLS.payload': 'INVALID'}
+            'TLS': {'TLS.content_type': '0xFF (INVALID)', 'TLS.version': '0xFFFF', 'TLS.length': '0', 'TLS.payload': 'INVALID'},
+            'HTTP': {
+                'HTTP.message_type': 'Request', 'HTTP.method': 'G@T', 'HTTP.uri': '/../',
+                'HTTP.version': 'HTTP/9.9', 'HTTP.status_code': '999', 'HTTP.reason': 'INVALID',
+                'HTTP.start_line': 'BROKEN REQUEST LINE', 'HTTP.host': '',
+                'HTTP.content_length': '0', 'HTTP.content_type': 'invalid/type',
+                'HTTP.connection': 'invalid', 'HTTP.transfer_encoding': 'chunked',
+                'HTTP.headers': 'X-Broken\r\nContent-Length: 0\r\nContent-Length: 999',
+                'HTTP.payload': 'INVALID-CHUNK',
+            },
         };
 
         // 协议分层配置
@@ -273,7 +290,8 @@
             'SOMEIP': 'application',
             'SOMEIP-SD': 'application',
             'DOIP': 'application',
-            'TLS': 'application'
+            'HTTP': 'application',
+            'TLS': 'session-presentation'
         };
 
         // 网卡信息

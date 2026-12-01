@@ -9,6 +9,10 @@ import re
 tcp_bp = Blueprint('tcp', __name__)
 
 
+def _forward_connection_closed(data):
+    socketio.emit('tcp:connection_closed', data)
+
+
 def _decode_socket_payload(packet_data):
     """Socket 仅发送应用层 Payload，不把 TCP 头字段写入字节流。"""
     if packet_data is None:
@@ -55,7 +59,8 @@ def api_tcp_handshake():
     global tcp_manager
     if tcp_manager is None:
         tcp_manager = get_tcp_manager(make_logger())
-    
+    tcp_manager.connection_event_handler = _forward_connection_closed
+
     data = request.get_json()
     target_ip = data.get('target_ip', '127.0.0.1')
     target_port = data.get('target_port', 80)

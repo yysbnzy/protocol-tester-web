@@ -4,6 +4,7 @@
     
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>协议字段测试工具 v3.0 - 原生HTML5</title>
+        <link rel="icon" href="data:,">
         <link rel="stylesheet" href="/static/css/style.css">
         <link rel="stylesheet" href="/static/css/theme-fix.css">
         <link rel="stylesheet" href="/static/css/filter-help.css">
@@ -31,6 +32,13 @@
             </div>
         </div>
 
+        <!-- 快捷模板：仅装载四区，实际发送仍由发送控制执行 -->
+        <div class="quick-template-bar" data-testid="quick-template-bar">
+            <span class="quick-template-label">快捷模板</span>
+            <div class="quick-template-list" id="quickTemplateList"></div>
+            <span class="quick-template-hint">仅装载，不发送</span>
+        </div>
+
         <!-- 主内容 - 居中 -->
         <div class="main-content">
             <div class="middle-area">
@@ -39,25 +47,33 @@
                     <div class="panel-header">协议选择</div>
                     <div class="panel-body">
                         <div class="layer-group">
-                            <div class="layer-label">—数据链路层—</div>
-                            <button class="protocol-btn active" data-protocol="ARP" data-testid="protocol-btn-ARP" class="proto-nav-btn">ARP</button>
+                            <div class="layer-label">—L7 应用层—</div>
+                            <button class="protocol-btn" data-protocol="HTTP" data-testid="protocol-btn-HTTP" title="通用应用协议">HTTP</button>
+                            <button class="protocol-btn" data-protocol="SOMEIP" data-testid="protocol-btn-SOMEIP" title="车载服务通信">SOMEIP</button>
+                            <button class="protocol-btn" data-protocol="SOMEIP-SD" data-testid="protocol-btn-SOMEIP-SD" title="服务发现">SOMEIP-SD</button>
+                            <button class="protocol-btn" data-protocol="DOIP" data-testid="protocol-btn-DOIP" title="车辆诊断应用">DOIP</button>
                         </div>
                         <div class="layer-group">
-                            <div class="layer-label">—网络层—</div>
-                            <button class="protocol-btn" data-protocol="IP" data-testid="protocol-btn-IP" class="proto-nav-btn">IP</button>
-                            <button class="protocol-btn" data-protocol="ICMP" data-testid="protocol-btn-ICMP" class="proto-nav-btn">ICMP</button>
+                            <div class="layer-label">—L5/L6 会话与表示层—</div>
+                            <button class="protocol-btn" data-protocol="TLS" data-testid="protocol-btn-TLS">TLS</button>
                         </div>
                         <div class="layer-group">
-                            <div class="layer-label">—传输层—</div>
-                            <button class="protocol-btn" data-protocol="TCP" data-testid="protocol-btn-TCP" class="proto-nav-btn">TCP</button>
-                            <button class="protocol-btn" data-protocol="UDP" data-testid="protocol-btn-UDP" class="proto-nav-btn">UDP</button>
+                            <div class="layer-label">—L4 传输层—</div>
+                            <button class="protocol-btn" data-protocol="TCP" data-testid="protocol-btn-TCP">TCP</button>
+                            <button class="protocol-btn" data-protocol="UDP" data-testid="protocol-btn-UDP">UDP</button>
                         </div>
                         <div class="layer-group">
-                            <div class="layer-label">—应用层—</div>
-                            <button class="protocol-btn" data-protocol="SOMEIP" data-testid="protocol-btn-SOMEIP" class="proto-nav-btn">SOMEIP</button>
-                            <button class="protocol-btn" data-protocol="SOMEIP-SD" data-testid="protocol-btn-SOMEIP-SD" class="proto-nav-btn">SOMEIP-SD</button>
-                            <button class="protocol-btn" data-protocol="DOIP" data-testid="protocol-btn-DOIP" class="proto-nav-btn">DOIP</button>
-                            <button class="protocol-btn" data-protocol="TLS" data-testid="protocol-btn-TLS" class="proto-nav-btn">TLS</button>
+                            <div class="layer-label">—L3 网络层—</div>
+                            <button class="protocol-btn" data-protocol="IP" data-testid="protocol-btn-IP">IP</button>
+                            <button class="protocol-btn" data-protocol="ICMP" data-testid="protocol-btn-ICMP">ICMP</button>
+                        </div>
+                        <div class="layer-group">
+                            <div class="layer-label">—L2 数据链路层—</div>
+                            <button class="protocol-btn active" data-protocol="ARP" data-testid="protocol-btn-ARP">ARP</button>
+                        </div>
+                        <div class="layer-group">
+                            <div class="layer-label">—L1 物理层—</div>
+                            <div class="layer-label">暂不设置协议</div>
                         </div>
                     </div>
                 </div>
@@ -140,6 +156,12 @@
                             <div class="adb-status-row"><span>监听状态</span><strong id="adbListenerText" data-testid="adb-listener-text">未监听</strong></div>
                         </div>
                         <div class="adb-assist-hint">连接成功后执行一键握手</div>
+                        <div class="adb-interface-section">
+                            <div class="adb-interface-title">目标机网络接口（IPv4／MAC）</div>
+                            <div class="adb-interface-list" id="adbInterfaceList" data-testid="adb-interface-list" aria-live="polite">
+                                <div class="adb-interface-empty">ADB 连接后显示 wlan*／eth* 接口</div>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -243,6 +265,7 @@
     <script src="/static/js/protocol.js"></script>
     <script src="/static/js/adb.js"></script>
     <script src="/static/js/connection.js"></script>
+    <script src="/static/js/templates.js"></script>
     <script src="/static/js/pcap_editor.js"></script>
     <script src="/static/js/capture.js"></script>
     <script src="/static/js/app.js"></script>

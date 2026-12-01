@@ -24,15 +24,32 @@ class ConnectionState(Enum):
 class TCPConnectionManager:
     """TCP 连接管理器"""
     
-    def __init__(self, logger=None):
+    def __init__(self, logger=None, connection_event_handler=None):
         self.connections = {}  # conn_id -> connection info
         self.logger = logger
+        self.connection_event_handler = connection_event_handler
         self.lock = threading.Lock()
     
     def log(self, message):
         """记录日志"""
         if self.logger:
             self.logger(message)
+
+    def _notify_connection_closed(self, conn_id, reason, connection):
+        """监控线程只通过注入回调通知，避免依赖 Flask 应用上下文。"""
+        if not self.connection_event_handler:
+            return
+        try:
+            self.connection_event_handler({
+                'conn_id': conn_id,
+                'reason': reason,
+                'message': reason,
+                'target': f"{connection['target_ip']}:{connection['target_port']}",
+                'mode': connection.get('mode'),
+                'tls_enabled': connection.get('tls_enabled', False),
+            })
+        except Exception as exc:
+            self.log(f'[TCP] 连接关闭事件通知失败: {exc}')
 
     def _cleanup_adb_listener(self, connection):
         """自动断开路径也回收由本工具创建的临时监听。"""
@@ -657,19 +674,19 @@ class TCPConnectionManager:
         检测连接是否断开或超时
         """
         closed_connection = None
+        close_reason = None
         while True:
             with self.lock:
                 conn = self.connections.get(conn_id)
                 if not conn:
                     break
-                
-                # 检查连接状态
+
                 if conn['state'] != ConnectionState.ESTABLISHED:
                     break
-                
-                # 检查空闲超时（5分钟）
+
                 idle_time = (datetime.now() - conn['last_activity']).total_seconds()
-                if idle_time > 300:  # 5分钟
+                if idle_time > 300:
+                    close_reason = '连接空闲超过 300 秒，已自动关闭'
                     self.log(f"[TCP] 连接空闲超时 - {conn_id}")
                     try:
                         conn['socket'].close()
@@ -679,38 +696,38 @@ class TCPConnectionManager:
                     closed_connection = conn
                     del self.connections[conn_id]
                     break
-                
-                # 尝试接收数据检测连接状态
+
                 try:
                     conn['socket'].setblocking(False)
                     data = conn['socket'].recv(1024)
                     conn['socket'].setblocking(True)
-                    
+
                     if data:
                         conn['bytes_received'] += len(data)
                         conn['last_activity'] = datetime.now()
                     else:
-                        # 对端关闭连接
+                        close_reason = '对端已关闭连接'
                         self.log(f"[TCP] 对端关闭连接 - {conn_id}")
                         conn['state'] = ConnectionState.CLOSED
+                        closed_connection = conn
                         del self.connections[conn_id]
                         break
-                        
+
                 except (BlockingIOError, ssl.SSLWantReadError):
-                    # 普通 Socket 与 TLS Socket 无待收数据都属于正常状态。
                     conn['socket'].setblocking(True)
                 except Exception as e:
-                    # 连接异常
+                    close_reason = f'连接异常：{e}'
                     self.log(f"[TCP] 连接异常 - {conn_id} - {str(e)}")
                     conn['state'] = ConnectionState.ERROR
                     closed_connection = conn
                     del self.connections[conn_id]
                     break
-            
+
             time.sleep(1)
 
         if closed_connection:
             self._cleanup_adb_listener(closed_connection)
+            self._notify_connection_closed(conn_id, close_reason, closed_connection)
     
     def disconnect_all(self):
         """关闭所有连接"""

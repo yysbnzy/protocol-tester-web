@@ -193,3 +193,24 @@ def test_direct_socket_accepts_frontend_interval_ms(client):
     assert body['total_sent'] == 4
     assert sock.sendall.call_count == 2
     sleep.assert_called_once_with(0.025)
+
+
+def test_interface_ipv4_prefers_address_covering_target_network():
+    addresses = [
+        SimpleNamespace(
+            family=socket.AF_INET,
+            address='192.168.10.20',
+            netmask='255.255.255.224',
+        ),
+        SimpleNamespace(
+            family=socket.AF_INET,
+            address='172.23.204.178',
+            netmask='255.255.248.0',
+        ),
+    ]
+    with patch('psutil.net_if_addrs', return_value={'笔记本无线网卡': addresses}):
+        source_ip = TCPConnectionManager._interface_ipv4(
+            '笔记本无线网卡', '172.23.200.194'
+        )
+
+    assert source_ip == '172.23.204.178'

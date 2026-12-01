@@ -4,6 +4,7 @@ TCP 连接管理器
 管理 TCP 连接的状态，支持一键握手和畸形包攻击
 """
 
+import ipaddress
 import socket
 import ssl
 import threading
@@ -135,18 +136,33 @@ class TCPConnectionManager:
         }
 
     @staticmethod
-    def _interface_ipv4(interface):
-        """解析页面所选网卡的 IPv4，供 Socket 在 connect 前绑定源地址。"""
+    def _interface_ipv4(interface, target_ip=None):
+        """从所选网卡取 IPv4；多地址时优先选择与目标 IP 同网段的地址。"""
         if not interface:
             return None
         import psutil
         addresses = psutil.net_if_addrs().get(interface)
         if addresses is None:
             raise ValueError(f'所选网卡不存在：{interface}')
-        for address in addresses:
-            if address.family == socket.AF_INET:
-                return address.address
-        raise ValueError(f'所选网卡没有可用 IPv4 地址：{interface}')
+        candidates = [address for address in addresses if address.family == socket.AF_INET]
+        if not candidates:
+            raise ValueError(f'所选网卡没有可用 IPv4 地址：{interface}')
+
+        if target_ip:
+            target = ipaddress.ip_address(target_ip)
+            for address in candidates:
+                netmask = getattr(address, 'netmask', None)
+                if not netmask:
+                    continue
+                try:
+                    network = ipaddress.ip_network(
+                        f'{address.address}/{netmask}', strict=False
+                    )
+                except ValueError:
+                    continue
+                if target in network:
+                    return address.address
+        return candidates[0].address
 
     def _handshake_socket(self, target_ip, target_port, conn_id, timeout,
                           use_tls=False, verify_tls=False, interface=None):
@@ -155,7 +171,7 @@ class TCPConnectionManager:
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.settimeout(timeout)
-            source_ip = self._interface_ipv4(interface)
+            source_ip = self._interface_ipv4(interface, target_ip)
             if source_ip:
                 sock.bind((source_ip, 0))
                 self.log(f'[TCP-Socket] 已绑定所选网卡源地址 {source_ip}，网卡：{interface}')
@@ -188,6 +204,8 @@ class TCPConnectionManager:
                     'packets_sent': 0,
                     'error_count': 0,
                     'mode': 'socket',
+                    'source_ip': source_ip,
+                    'interface': interface,
                     **tls_info,
                 }
 
@@ -221,6 +239,7 @@ class TCPConnectionManager:
                 'state': 'ESTABLISHED',
                 'target': f'{target_ip}:{target_port}',
                 'mode': 'socket',
+                'source_ip': source_ip,
                 **tls_info,
             }
 

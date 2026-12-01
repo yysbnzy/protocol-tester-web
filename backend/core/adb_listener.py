@@ -349,8 +349,148 @@ class ADBListenerManager:
         events.append(f'ADB 已连接：{serial}')
         return self._result(True, events, serial=serial, status=self._status())
 
-    def ensure_listener(self, target_ip, target_port, serial=None, connection_type=None):
-        """已有服务则不改动；无监听时尝试启动 nc 或 python3 临时服务。"""
+    @staticmethod
+    def _shell_output(result):
+        return f'{result.stdout}\n{result.stderr}'.strip()
+
+    @staticmethod
+    def _valid_interface(interface):
+        return bool(interface and re.fullmatch(r'[A-Za-z0-9_.:-]{1,15}', interface))
+
+    def _device_interfaces(self, adb, serial, target_ip, source_ip, use_root):
+        """目标 IP 决定入接口，到 PC 源地址的实际路由决定出接口。"""
+        addresses = self._shell(adb, serial, 'ip -4 -o addr show', root=use_root)
+        input_interface = None
+        for line in addresses.stdout.splitlines():
+            fields = line.split()
+            if len(fields) < 4:
+                continue
+            for index, field in enumerate(fields):
+                if field == 'inet' and index + 1 < len(fields):
+                    address = fields[index + 1].split('/', 1)[0]
+                    if address == target_ip:
+                        candidate = fields[1].split('@', 1)[0].rstrip(':')
+                        if self._valid_interface(candidate):
+                            input_interface = candidate
+                        break
+            if input_interface:
+                break
+        if not input_interface:
+            return None, None, f'目标机未找到目标地址 {target_ip} 所属网卡'
+
+        output_interface = input_interface
+        route = self._shell(adb, serial, f'ip route get {source_ip}', root=use_root)
+        if route.returncode == 0:
+            match = re.search(r'\bdev\s+(\S+)', route.stdout)
+            if match and self._valid_interface(match.group(1)):
+                output_interface = match.group(1)
+        return input_interface, output_interface, None
+
+    def _delete_firewall_rules(self, adb, serial, rules, use_root=True):
+        """只按完整规则删除工具新增项，并确认规则已经不存在。"""
+        cleaned = True
+        for rule in reversed(rules or []):
+            chain = rule['chain']
+            spec = rule['spec']
+            self._shell(
+                adb, serial, f'iptables -D {chain} {spec} 2>/dev/null',
+                root=use_root,
+            )
+            remaining = self._shell(
+                adb, serial, f'iptables -C {chain} {spec} 2>/dev/null',
+                root=use_root,
+            )
+            if remaining.returncode == 0:
+                cleaned = False
+        return cleaned
+
+    def _ensure_handshake_firewall(
+        self, adb, serial, target_ip, target_port, source_ip, use_root, events
+    ):
+        """为本次五元组幂等添加最小放行规则；原有规则只复用、不接管。"""
+        try:
+            source_ip = str(ipaddress.ip_address(source_ip))
+            target_ip = str(ipaddress.ip_address(target_ip))
+            target_port = int(target_port)
+            if not 1 <= target_port <= 65535:
+                raise ValueError
+        except (TypeError, ValueError):
+            events.append('防火墙自动放行失败：源地址、目标地址或端口无效')
+            return False, []
+
+        input_interface, output_interface, error = self._device_interfaces(
+            adb, serial, target_ip, source_ip, use_root
+        )
+        if error:
+            events.append(f'防火墙自动放行失败：{error}')
+            return False, []
+
+        chain_check = self._shell(
+            adb, serial, 'iptables -L SECURITY_INPUTCHECK >/dev/null 2>&1',
+            root=use_root,
+        )
+        input_chain = 'SECURITY_INPUTCHECK' if chain_check.returncode == 0 else 'INPUT'
+        rules = [
+            {
+                'chain': input_chain,
+                'spec': (
+                    f'-i {input_interface} -s {source_ip} -p tcp '
+                    f'--dport {target_port} -j ACCEPT'
+                ),
+                'direction': '入向',
+            },
+            {
+                'chain': 'OUTPUT',
+                'spec': (
+                    f'-o {output_interface} -d {source_ip} -p tcp '
+                    f'--sport {target_port} -j ACCEPT'
+                ),
+                'direction': '出向',
+            },
+        ]
+        added = []
+        for rule in rules:
+            chain = rule['chain']
+            spec = rule['spec']
+            existing = self._shell(
+                adb, serial, f'iptables -C {chain} {spec} 2>/dev/null',
+                root=use_root,
+            )
+            if existing.returncode == 0:
+                events.append(f'防火墙{rule["direction"]}规则已存在，复用且不接管清理')
+                continue
+
+            inserted = self._shell(
+                adb, serial, f'iptables -I {chain} 1 {spec}', root=use_root
+            )
+            verified = False
+            if inserted.returncode == 0:
+                checked = self._shell(
+                    adb, serial, f'iptables -C {chain} {spec} 2>/dev/null',
+                    root=use_root,
+                )
+                verified = checked.returncode == 0
+            if not verified:
+                output = self._shell_output(inserted)
+                events.append(
+                    f'防火墙{rule["direction"]}规则添加失败：'
+                    f'{output or "插入后复核未通过"}'
+                )
+                self._delete_firewall_rules(
+                    adb, serial, [rule] + added, use_root=use_root
+                )
+                return False, []
+            added.append(rule)
+
+        events.append(
+            f'防火墙临时放行已就绪：{source_ip} ↔ {target_ip}:{target_port}，'
+            f'入接口 {input_interface}，出接口 {output_interface}'
+        )
+        return True, added
+
+    def ensure_listener(self, target_ip, target_port, serial=None, connection_type=None,
+                        source_ip=None):
+        """准备精确防火墙规则和 TCP 监听；只接管工具新增的资源。"""
         events = []
         adb = shutil.which('adb')
         if not adb:
@@ -381,6 +521,20 @@ class ADBListenerManager:
             return self._result(False, events, skipped=False, serial=serial, status=self._status())
         events.append('目标机 root 权限检查通过' if use_root else 'root 不可用，高端口尝试普通 shell 监听')
 
+        firewall_rules = []
+        if use_root and source_ip:
+            firewall_ready, firewall_rules = self._ensure_handshake_firewall(
+                adb, serial, target_ip, target_port, source_ip, use_root, events
+            )
+            if not firewall_ready:
+                return self._result(
+                    False, events, skipped=False, serial=serial, status=self._status()
+                )
+        elif source_ip:
+            events.append('目标机无 root 权限，无法自动配置防火墙，继续普通 Socket 握手')
+        else:
+            events.append('未提供所选网卡源 IP，跳过防火墙自动配置')
+
         check_command = self._listen_check_command(target_port)
         listening = self._shell(adb, serial, check_command, root=use_root)
         if listening.returncode == 0:
@@ -404,6 +558,7 @@ class ADBListenerManager:
                     serial=serial,
                     target_port=target_port,
                     use_root=owned.get('use_root', use_root),
+                    firewall_rules=firewall_rules,
                 )
             else:
                 events.append(
@@ -412,7 +567,8 @@ class ADBListenerManager:
                 )
                 result = self._result(
                     True, events, skipped=False,
-                    serial=serial, target_port=target_port,
+                    serial=serial, target_port=target_port, use_root=use_root,
+                    firewall_rules=firewall_rules,
                 )
             self._set_connection(serial, connection_type or self.connection_type or 'wireless')
             self.listener_active = True
@@ -435,6 +591,9 @@ class ADBListenerManager:
         if started.returncode != 0 or not pid_match:
             output = f'{started.stdout}\n{started.stderr}'.strip()
             events.append(f'临时监听启动失败：{output or "目标机缺少 nc/python3"}')
+            self._delete_firewall_rules(
+                adb, serial, firewall_rules, use_root=use_root
+            )
             self.listener_active = False
             return self._result(False, events, skipped=False, serial=serial, status=self._status())
 
@@ -455,6 +614,9 @@ class ADBListenerManager:
             if detail:
                 message += f'；目标机日志：{detail}'
             events.append(message)
+            self._delete_firewall_rules(
+                adb, serial, firewall_rules, use_root=use_root
+            )
             self.listener_active = False
             return self._result(False, events, skipped=False, serial=serial, status=self._status())
 
@@ -467,6 +629,7 @@ class ADBListenerManager:
             serial=serial,
             target_port=target_port,
             use_root=use_root,
+            firewall_rules=firewall_rules,
         )
         self._set_connection(serial, connection_type or self.connection_type or 'wireless')
         self.listener_active = True
@@ -475,8 +638,8 @@ class ADBListenerManager:
         result['status'] = self._status()
         return result
 
-    def prepare_for_handshake(self, target_ip, target_port):
-        """一键握手只复用面板中已连接的 ADB 设备，不再固定连接 5555。"""
+    def prepare_for_handshake(self, target_ip, target_port, source_ip=None):
+        """一键握手复用已连接的 ADB，并传入由页面网卡解析出的 PC 源地址。"""
         if not self.active_serial:
             return None
         if self.target_ip and self.target_ip != target_ip:
@@ -487,49 +650,60 @@ class ADBListenerManager:
             target_ip, target_port,
             serial=self.active_serial,
             connection_type=self.connection_type,
+            source_ip=source_ip,
         )
 
     def cleanup_listener(self, listener_info):
-        """仅清理由本工具创建的临时监听，不动目标原有服务。"""
-        if not listener_info or not listener_info.get('created'):
+        """清理工具新增的监听和防火墙规则，不动用户原有服务与规则。"""
+        if not listener_info:
+            return False
+        created = bool(listener_info.get('created'))
+        firewall_rules = listener_info.get('firewall_rules') or []
+        if not created and not firewall_rules:
             return False
         adb = shutil.which('adb')
         if not adb:
             return False
         serial = listener_info.get('serial')
-        pid = listener_info.get('listener_pid')
-        if not serial or not pid:
+        if not serial:
             return False
+        use_root = listener_info.get('use_root', True)
         try:
-            port = listener_info.get('target_port') or self.listener_port
-            if port:
-                # kill 返回成功不代表进程已退出或端口已释放，必须复核 LISTEN。
-                check_command = self._listen_check_command(port)
-                cleanup_command = (
-                    f'kill {pid} 2>/dev/null || true; sleep 0.1; '
-                    f'if ( {check_command} ); then exit 1; else exit 0; fi'
-                )
-            else:
-                # 兼容旧调用中没有端口信息的记录，至少复核 PID 已不存在。
-                cleanup_command = (
-                    f'kill {pid} 2>/dev/null || true; sleep 0.1; '
-                    f'! kill -0 {pid} 2>/dev/null'
-                )
-            result = self._shell(
-                adb, serial, cleanup_command,
-                root=listener_info.get('use_root', True),
+            listener_cleaned = True
+            if created:
+                pid = listener_info.get('listener_pid')
+                if not pid:
+                    return False
+                port = listener_info.get('target_port') or self.listener_port
+                if port:
+                    # kill 返回成功不代表进程已退出或端口已释放，必须复核 LISTEN。
+                    check_command = self._listen_check_command(port)
+                    cleanup_command = (
+                        f'kill {pid} 2>/dev/null || true; sleep 0.1; '
+                        f'if ( {check_command} ); then exit 1; else exit 0; fi'
+                    )
+                else:
+                    # 兼容旧调用中没有端口信息的记录，至少复核 PID 已不存在。
+                    cleanup_command = (
+                        f'kill {pid} 2>/dev/null || true; sleep 0.1; '
+                        f'! kill -0 {pid} 2>/dev/null'
+                    )
+                result = self._shell(adb, serial, cleanup_command, root=use_root)
+                listener_cleaned = result.returncode == 0
+
+            firewall_cleaned = self._delete_firewall_rules(
+                adb, serial, firewall_rules, use_root=use_root
             )
-            cleaned = result.returncode == 0
-            if cleaned:
+            if created and listener_cleaned and firewall_cleaned:
                 current = self._listener_info
                 if not current or (
                     current.get('serial') == serial
-                    and current.get('listener_pid') == pid
+                    and current.get('listener_pid') == listener_info.get('listener_pid')
                 ):
                     self.listener_active = False
                     self.listener_port = None
                     self._listener_info = None
-            return cleaned
+            return listener_cleaned and firewall_cleaned
         except (OSError, subprocess.TimeoutExpired):
             return False
 

@@ -296,3 +296,207 @@ def test_cleanup_command_rechecks_listen_state():
     assert 'kill 4321' in command
     assert 'ss -tln' in command
     assert 'if (' in command
+
+
+class _FakeFirewallDevice:
+    """有状态的 iptables 假设备，只用于验证命令与资源生命周期。"""
+
+    def __init__(self, existing=(), fail_insert_chain=None):
+        self.rules = set(existing)
+        self.fail_insert_chain = fail_insert_chain
+        self.commands = []
+
+    def __call__(self, adb, serial, command, **kwargs):
+        self.commands.append(command)
+        if command == 'ip -4 -o addr show':
+            return _completed(stdout=(
+                '16: wlan0 inet 172.23.200.194/21 brd 172.23.207.255 '
+                'scope global wlan0\n'
+            ))
+        if command.startswith('ip route get '):
+            return _completed(stdout=(
+                '172.23.205.20 dev wlan0 src 172.23.200.194 uid 0\n'
+            ))
+        if command.startswith('iptables -L SECURITY_INPUTCHECK'):
+            return _completed()
+        if command.startswith('if command -v ss'):
+            return _completed()
+        if command.startswith('iptables -C '):
+            key = command[len('iptables -C '):].removesuffix(' 2>/dev/null')
+            return _completed(returncode=0 if key in self.rules else 1)
+        if command.startswith('iptables -I '):
+            body = command[len('iptables -I '):]
+            chain, position, spec = body.split(' ', 2)
+            if chain == self.fail_insert_chain:
+                return _completed(returncode=1, stderr='simulated insert failure')
+            self.rules.add(f'{chain} {spec}')
+            return _completed()
+        if command.startswith('iptables -D '):
+            key = command[len('iptables -D '):].removesuffix(' 2>/dev/null')
+            self.rules.discard(key)
+            return _completed()
+        raise AssertionError(f'未预期的设备命令：{command}')
+
+
+def test_dynamic_firewall_rules_and_cleanup_with_manual_listener():
+    manager = ADBListenerManager()
+    device = _FakeFirewallDevice()
+    with patch('backend.core.adb_listener.shutil.which', return_value='/usr/bin/adb'), \
+         patch.object(manager, '_acquire_root', return_value=(True, None)), \
+         patch.object(manager, '_shell', side_effect=device):
+        result = manager.ensure_listener(
+            '172.23.200.194', 8080, serial='81814e81',
+            source_ip='172.23.205.20',
+        )
+
+        assert result['success'] is True
+        assert result['created'] is False
+        assert result['firewall_rules'] == [
+            {
+                'chain': 'SECURITY_INPUTCHECK',
+                'spec': (
+                    '-i wlan0 -s 172.23.205.20 -p tcp '
+                    '--dport 8080 -j ACCEPT'
+                ),
+                'direction': '入向',
+            },
+            {
+                'chain': 'OUTPUT',
+                'spec': (
+                    '-o wlan0 -d 172.23.205.20 -p tcp '
+                    '--sport 8080 -j ACCEPT'
+                ),
+                'direction': '出向',
+            },
+        ]
+        assert len(device.rules) == 2
+
+        cleaned = manager.cleanup_listener(result)
+
+    assert cleaned is True
+    assert device.rules == set()
+    assert not any(command.startswith('kill ') for command in device.commands)
+
+
+def test_existing_firewall_rules_are_reused_and_not_deleted():
+    input_spec = '-i wlan0 -s 172.23.205.20 -p tcp --dport 8080 -j ACCEPT'
+    output_spec = '-o wlan0 -d 172.23.205.20 -p tcp --sport 8080 -j ACCEPT'
+    device = _FakeFirewallDevice(existing={
+        f'SECURITY_INPUTCHECK {input_spec}',
+        f'OUTPUT {output_spec}',
+    })
+    manager = ADBListenerManager()
+    events = []
+    with patch.object(manager, '_shell', side_effect=device):
+        ready, added = manager._ensure_handshake_firewall(
+            '/usr/bin/adb', '81814e81', '172.23.200.194', 8080,
+            '172.23.205.20', True, events,
+        )
+
+    assert ready is True
+    assert added == []
+    assert not any(' -I ' in command for command in device.commands)
+    assert not any(' -D ' in command for command in device.commands)
+    assert sum('复用且不接管清理' in event for event in events) == 2
+
+
+def test_second_rule_failure_rolls_back_first_added_rule():
+    device = _FakeFirewallDevice(fail_insert_chain='OUTPUT')
+    manager = ADBListenerManager()
+    events = []
+    with patch.object(manager, '_shell', side_effect=device):
+        ready, added = manager._ensure_handshake_firewall(
+            '/usr/bin/adb', '81814e81', '172.23.200.194', 8080,
+            '172.23.205.20', True, events,
+        )
+
+    assert ready is False
+    assert added == []
+    assert device.rules == set()
+    assert any(command.startswith('iptables -D SECURITY_INPUTCHECK ')
+               for command in device.commands)
+    assert '出向规则添加失败' in events[-1]
+
+
+def test_failed_handshake_cleans_firewall_but_not_manual_listener():
+    app.config['TESTING'] = True
+    limiter.enabled = False
+    listener_info = {
+        'success': True,
+        'created': False,
+        'listener_pid': None,
+        'serial': '81814e81',
+        'firewall_rules': [{
+            'chain': 'SECURITY_INPUTCHECK',
+            'spec': '-i wlan0 -s 172.23.205.20 -p tcp --dport 80 -j ACCEPT',
+        }],
+        'events': ['防火墙临时放行已就绪'],
+    }
+    with app.test_client() as client, \
+         patch('routes.tcp_routes.adb_listener.prepare_for_handshake',
+               return_value=listener_info) as prepare, \
+         patch('routes.tcp_routes.adb_listener.cleanup_listener') as cleanup, \
+         patch('routes.tcp_routes.tcp_manager') as manager:
+        manager._interface_ipv4.return_value = '172.23.205.20'
+        manager.one_click_handshake.return_value = {
+            'success': False, 'conn_id': None, 'message': '连接超时'
+        }
+        response = client.post('/api/tcp/handshake', json={
+            'target_ip': '172.23.200.194',
+            'target_port': 80,
+            'mode': 'socket',
+            'interface': '笔记本无线网卡',
+        })
+
+    assert response.get_json()['success'] is False
+    manager._interface_ipv4.assert_called_once_with(
+        '笔记本无线网卡', '172.23.200.194'
+    )
+    prepare.assert_called_once_with(
+        '172.23.200.194', 80, source_ip='172.23.205.20'
+    )
+    cleanup.assert_called_once_with(listener_info)
+
+
+def test_firewall_only_preparation_is_attached_and_cleaned_on_close():
+    app.config['TESTING'] = True
+    limiter.enabled = False
+    listener_info = {
+        'success': True,
+        'created': False,
+        'listener_pid': None,
+        'serial': '81814e81',
+        'firewall_rules': [{
+            'chain': 'OUTPUT',
+            'spec': '-o wlan0 -d 172.23.205.20 -p tcp --sport 80 -j ACCEPT',
+        }],
+        'events': ['手工监听保持不变，防火墙规则由工具新增'],
+    }
+    with app.test_client() as client, \
+         patch('routes.tcp_routes.adb_listener.prepare_for_handshake',
+               return_value=listener_info), \
+         patch('routes.tcp_routes.adb_listener.cleanup_listener',
+               return_value=True) as cleanup, \
+         patch('routes.tcp_routes.tcp_manager') as manager:
+        manager.connections = {'sockfw': {}}
+        manager.one_click_handshake.return_value = {
+            'success': True,
+            'conn_id': 'sockfw',
+            'message': '握手成功',
+            'state': 'ESTABLISHED',
+        }
+        manager.close_connection.return_value = {
+            'success': True, 'message': '连接已关闭'
+        }
+        handshake = client.post('/api/tcp/handshake', json={
+            'target_ip': '172.23.200.194',
+            'target_port': 80,
+            'mode': 'socket',
+        })
+        assert handshake.get_json()['success'] is True
+        assert manager.connections['sockfw']['adb_listener'] == listener_info
+
+        closed = client.post('/api/tcp/close', json={'conn_id': 'sockfw'})
+
+    assert closed.get_json()['adb_listener_cleaned'] is True
+    cleanup.assert_called_once_with(listener_info)

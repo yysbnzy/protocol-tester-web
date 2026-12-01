@@ -637,6 +637,9 @@
                         handshakeBtn.classList.add('connected');
                     }
                     addLog(`[TCP握手] ✓ 成功 - 连接ID: ${result.conn_id}, 状态: ${result.state}`);
+                    if (result.source_ip) {
+                        addLog(`[TCP握手] 源地址: ${result.source_ip}，网卡: ${nic}`);
+                    }
                     if (result.message) {
                         addLog(`[TCP握手] ${result.message}`);
                     }

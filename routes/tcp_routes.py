@@ -75,11 +75,20 @@ def api_tcp_handshake():
         return jsonify({'success': False, 'message': '目标端口必须是有效的数字'}), 400
     
     preparation = None
+    interface = data.get('interface')
     if mode == 'socket':
-        preparation = adb_listener.prepare_for_handshake(target_ip, target_port)
+        source_ip = None
+        if interface:
+            try:
+                source_ip = tcp_manager._interface_ipv4(interface, target_ip)
+            except ValueError as exc:
+                return jsonify({'success': False, 'message': str(exc)}), 400
+        preparation = adb_listener.prepare_for_handshake(
+            target_ip, target_port, source_ip=source_ip
+        )
 
     if preparation and not preparation.get('success') and not preparation.get('skipped'):
-        if preparation.get('created'):
+        if preparation.get('created') or preparation.get('firewall_rules'):
             adb_listener.cleanup_listener(preparation)
         return jsonify({
             'success': False,
@@ -91,16 +100,19 @@ def api_tcp_handshake():
     use_tls = mode == 'socket' and data.get('use_tls', False) is True
     verify_tls = use_tls and data.get('verify_tls', False) is True
     result = tcp_manager.one_click_handshake(
-        target_ip, target_port, mode, interface=data.get('interface'),
+        target_ip, target_port, mode, interface=interface,
         use_tls=use_tls, verify_tls=verify_tls
     )
     if preparation:
         result['preparation'] = preparation.get('events', [])
         result['adb_status'] = preparation.get('status')
-        if result.get('success') and result.get('conn_id') and preparation.get('created'):
+        has_adb_resources = bool(
+            preparation.get('created') or preparation.get('firewall_rules')
+        )
+        if result.get('success') and result.get('conn_id') and has_adb_resources:
             tcp_manager.connections[result['conn_id']]['adb_listener'] = preparation
-        elif preparation.get('created'):
-            # 握手未成功时立即回收临时服务，避免遗留监听端口。
+        elif has_adb_resources:
+            # 失败时回收工具新增的监听和规则，手工监听及原有规则不动。
             adb_listener.cleanup_listener(preparation)
             result['adb_status'] = adb_listener._status()
     
@@ -196,7 +208,10 @@ def api_tcp_close():
     if listener_info:
         cleaned = adb_listener.cleanup_listener(listener_info)
         result['adb_listener_cleaned'] = cleaned
-        result['message'] += '，临时 ADB 监听已清理' if cleaned else '，临时 ADB 监听清理失败'
+        result['message'] += (
+            '，本次临时监听及防火墙规则已清理'
+            if cleaned else '，本次临时监听或防火墙规则清理失败'
+        )
     
     socketio.emit('tcp:connection_closed', {
         'conn_id': conn_id,

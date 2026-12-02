@@ -93,54 +93,42 @@ def test_http_template_only_loads_four_regions_and_never_sends(page, app_url):
     assert '[发送] ✓' not in log_text
 
 
-def test_http_template_has_blue_legal_and_red_abnormal_send_actions(page, app_url):
-    """HTTP 快捷模板提供独立双色发送按钮，并实际切换异常字段。"""
+def test_quick_template_buttons_show_packet_kind_without_extra_send_actions(page, app_url):
+    """模板按钮自身按报文性质着色，不提供额外发送按钮，点击仍只装载。"""
     _open_app(page, app_url)
-    legal_button = page.locator('[data-testid="quick-legal-send-btn"]')
-    illegal_button = page.locator('[data-testid="quick-illegal-send-btn"]')
-    assert legal_button.is_disabled()
-    assert illegal_button.is_disabled()
-
-    page.locator('[data-testid="template-HTTP_GET"]').click()
-    assert legal_button.is_enabled()
-    assert illegal_button.is_enabled()
+    assert page.locator('[data-testid="quick-legal-send-btn"]').count() == 0
+    assert page.locator('[data-testid="quick-illegal-send-btn"]').count() == 0
     page.wait_for_timeout(350)
-    assert legal_button.evaluate(
-        'element => getComputedStyle(element).backgroundColor'
-    ) == 'rgb(14, 165, 233)'
-    assert illegal_button.evaluate(
-        'element => getComputedStyle(element).backgroundColor'
-    ) == 'rgb(239, 68, 68)'
 
-    page.locator('#sendModeSelect').select_option('simulate')
-    with page.expect_request(
-        lambda request: request.url.endswith('/api/scapy/build-multi')
-    ) as abnormal_request:
-        illegal_button.click()
-    abnormal_body = abnormal_request.value.post_data_json
-    assert abnormal_body['protocols'] == ['IP', 'TCP', 'HTTP']
-    assert abnormal_body['illegal_fields_map']['HTTP'] == ['HTTP.start_line']
-    assert abnormal_body['illegal_values_map']['HTTP']['HTTP.start_line'] == 'BROKEN REQUEST LINE'
-    assert page.evaluate('legalSendMode') is False
-    assert 'illegal' in (
-        page.locator('[data-testid="field-btn-HTTP-start_line"]').get_attribute('class') or ''
-    )
+    for template_id in ('HTTP_GET', 'TLS_ALERT'):
+        button = page.locator(f'[data-testid="template-{template_id}"]')
+        assert button.get_attribute('data-packet-kind') == 'legal'
+        assert button.evaluate(
+            'element => getComputedStyle(element).backgroundColor'
+        ) == 'rgb(14, 165, 233)'
+    for template_id in (
+        'HTTP_INVALID', 'TLS_INVALID', 'TCP_URG_OVERFLOW',
+        'TCP_URG_FFFF', 'TCP_URG_UNSET',
+    ):
+        button = page.locator(f'[data-testid="template-{template_id}"]')
+        assert button.get_attribute('data-packet-kind') == 'abnormal'
+        assert button.evaluate(
+            'element => getComputedStyle(element).backgroundColor'
+        ) == 'rgb(239, 68, 68)'
 
-    with page.expect_request(
-        lambda request: request.url.endswith('/api/scapy/build-multi')
-    ) as legal_request:
-        legal_button.click()
-    legal_body = legal_request.value.post_data_json
-    assert legal_body['illegal_fields_map']['HTTP'] == []
-    assert legal_body['fields']['HTTP']['method'] == 'GET'
+    requests = []
+    page.on('request', lambda request: requests.append(urlparse(request.url).path))
+    page.locator('[data-testid="template-HTTP_GET"]').click()
     assert page.evaluate('legalSendMode') is True
+    page.locator('[data-testid="template-HTTP_INVALID"]').click()
+    assert page.evaluate('legalSendMode') is False
+    assert not SEND_PATHS.intersection(requests)
 
     page.set_viewport_size({'width': 390, 'height': 844})
     page.wait_for_timeout(100)
-    assert page.evaluate(
-        'document.documentElement.scrollWidth <= window.innerWidth'
-    )
-    assert illegal_button.bounding_box()['height'] >= 44
+    assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+    abnormal_button = page.locator('[data-testid="template-HTTP_INVALID"]')
+    assert abnormal_button.bounding_box()['height'] >= 44
 
 
 def test_dedicated_http_abnormal_template_loads_invalid_fields_without_sending(page, app_url):
@@ -220,6 +208,44 @@ def test_dedicated_tls_abnormal_template_preserves_raw_invalid_record(page, app_
     assert body['illegal_values_map']['TLS']['TLS.version'] == '0xFFFF'
     assert body['illegal_values_map']['TLS']['TLS.length'] == '0'
     assert body['fields']['TLS']['payload'] == '010203'
+
+
+def test_tls_alert_quick_template_sends_raw_record_over_plain_tcp_socket(page, app_url):
+    """TLS ALERT 复用普通 TCP 连接，完整发送七字节 Record，不再误走 TLS 应用数据分支。"""
+    _open_app(page, app_url)
+    page.locator('#targetIp').fill('172.23.201.224')
+    page.locator('#targetPort').fill('443')
+    page.locator('#sendModeSelect').select_option('socket')
+    page.evaluate("""() => {
+        tcpConnId = 'plain-tcp-conn';
+        tcpConnectionInfo = {tls_enabled: false};
+        tcpConnectionContext = getConnectionContextKey();
+        updateQuickTemplateStates();
+    }""")
+    page.route('**/api/tcp/attack', lambda route: route.fulfill(
+        status=200,
+        content_type='application/json',
+        json={
+            'success': True, 'total_sent': 7, 'connection_alive': True,
+            'message': '发送成功 (7 bytes)',
+        },
+    ))
+
+    page.locator('[data-testid="template-TLS_ALERT"]').click()
+    with page.expect_request('**/api/tcp/attack') as attack_request:
+        page.locator('[data-testid="send-btn"]').click()
+
+    body = attack_request.value.post_data_json
+    assert body['conn_id'] == 'plain-tcp-conn'
+    assert body['packet_data'] == {'hex': '1503030002026e'}
+    assert body['mode'] == 'socket'
+    page.wait_for_function(
+        "document.querySelector('[data-testid=\"log-output\"]').value.includes("
+        "'TLS 原始 Record 已发送 - 7 bytes')"
+    )
+    log_text = page.locator('[data-testid="log-output"]').input_value()
+    assert '不执行 TLS 握手或二次加密' in log_text
+    assert '当前是一键握手建立的普通 TCP 连接' not in log_text
 
 
 def test_connection_templates_unlock_relock_and_tls_template_preserves_send_controls(

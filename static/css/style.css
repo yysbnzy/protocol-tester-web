@@ -391,14 +391,22 @@ body {
     outline-offset: 1px;
 }
 
-.quick-template-btn.unlocked {
+.quick-template-btn.legal-template {
     border-color: var(--protocol-doip);
-    background: var(--bg-card);
-    color: var(--protocol-doip);
+    background: var(--protocol-doip);
+    color: #ffffff;
     font-weight: 600;
 }
 
-.quick-template-btn.abnormal-template:not(:disabled) {
+.quick-template-btn.legal-template:hover:not(:disabled),
+.quick-template-btn.legal-template:focus-visible:not(:disabled) {
+    border-color: var(--primary-blue);
+    background: var(--primary-blue);
+    color: #ffffff;
+    outline-color: var(--protocol-doip);
+}
+
+.quick-template-btn.abnormal-template {
     border-color: var(--danger-red);
     background: var(--danger-red);
     color: #ffffff;
@@ -415,64 +423,8 @@ body {
 
 .quick-template-btn:disabled,
 .quick-template-btn.locked {
-    border-color: var(--border-color);
-    background: var(--bg-secondary);
-    color: var(--text-muted);
     cursor: not-allowed;
     opacity: 0.55;
-}
-
-.quick-template-actions {
-    display: flex;
-    flex: 0 0 auto;
-    gap: 6px;
-}
-
-.quick-template-send-btn {
-    min-height: 32px;
-    padding: 5px 12px;
-    border: 1px solid transparent;
-    border-radius: 5px;
-    color: #ffffff;
-    font-size: 11px;
-    font-weight: 600;
-    cursor: pointer;
-    white-space: nowrap;
-}
-
-.quick-template-send-btn.legal:not(:disabled) {
-    background: var(--protocol-doip);
-    border-color: var(--protocol-doip);
-}
-
-.quick-template-send-btn.illegal:not(:disabled) {
-    background: var(--danger-red);
-    border-color: var(--danger-red);
-}
-
-.quick-template-send-btn.legal:hover:not(:disabled),
-.quick-template-send-btn.legal:focus-visible:not(:disabled) {
-    background: var(--primary-blue);
-    border-color: var(--primary-blue);
-}
-
-.quick-template-send-btn.illegal:hover:not(:disabled),
-.quick-template-send-btn.illegal:focus-visible:not(:disabled) {
-    background: #dc2626;
-    border-color: #dc2626;
-}
-
-.quick-template-send-btn:focus-visible {
-    outline: 2px solid currentColor;
-    outline-offset: 2px;
-}
-
-.quick-template-send-btn:disabled {
-    background: var(--bg-secondary);
-    border-color: var(--border-color);
-    color: var(--text-muted);
-    cursor: not-allowed;
-    opacity: 0.65;
 }
 
 .quick-template-hint {
@@ -2041,7 +1993,6 @@ body {
     .action-btn,
     .mini-btn,
     .quick-template-btn,
-    .quick-template-send-btn,
     .preset-tag,
     .time-format-btn,
     .export-link,
@@ -2071,7 +2022,6 @@ body {
     .action-btn,
     .mini-btn,
     .quick-template-btn,
-    .quick-template-send-btn,
     .capture-btn {
         font-size: 14px;
     }

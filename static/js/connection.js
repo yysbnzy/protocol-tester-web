@@ -222,7 +222,69 @@
                 return;
             }
 
-            // TLS Socket 发送应用数据，由 SSL Socket 生成并加密 Record；不再复用页面自组 Record。
+            // 快捷 TLS 模板保存的是完整原始 Record；普通 TCP Socket 只负责传输这些字节。
+            const activeTemplate = quickTemplates.find(
+                template => template.id === activeQuickTemplateId
+            );
+            if (isSocketTlsStack && activeTemplate?.rawTemplate) {
+                if (!tcpConnId) {
+                    addLog('[TLS] ✗ 原始 Record 发送需要已建立的普通 TCP 连接，请先一键握手');
+                    return;
+                }
+                if (tcpConnectionInfo?.tls_enabled) {
+                    addLog('[TLS] ✗ 原始 Record 模板需要普通 TCP Socket；当前是 TLS 加密连接，请先断开后执行普通 TCP 握手');
+                    return;
+                }
+
+                const tlsIllegalFields = illegalFields
+                    .filter(field => field.startsWith('TLS.'));
+                if (illegalFields.includes(PAYLOAD_FIELD)) tlsIllegalFields.push('TLS.payload');
+                try {
+                    const buildResponse = await fetch('/api/assemble', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            protocol: 'TLS',
+                            fields: buildPacketData('TLS', tlsIllegalFields),
+                            illegal_fields: tlsIllegalFields,
+                        })
+                    });
+                    const buildResult = await buildResponse.json();
+                    if (!buildResponse.ok || !buildResult.success) {
+                        addLog(`[TLS] ✗ 原始 Record 构建失败 - ${buildResult.error || buildResult.message || `HTTP ${buildResponse.status}`}`);
+                        return;
+                    }
+
+                    addLog(`[发送请求] TLS 原始 Record - 次数:${count} 间隔:${interval}ms，模式:socket`);
+                    addLog('[TLS] 复用普通 TCP Socket 发送完整 Record，不执行 TLS 握手或二次加密');
+                    const response = await fetch('/api/tcp/attack', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            conn_id: tcpConnId,
+                            packet_data: { hex: buildResult.packet_hex },
+                            count,
+                            interval,
+                            target_ip: targetIp,
+                            target_port: targetPort,
+                            mode,
+                            interface: nic,
+                        })
+                    });
+                    const result = await response.json();
+                    if (result.success) {
+                        addLog(`[发送] ✓ TLS 原始 Record 已发送 - ${result.total_sent || 0} bytes`);
+                        if (result.message) addLog(`[发送] ${result.message}`);
+                    } else {
+                        addLog(`[发送] ✗ TLS 原始 Record 失败 - ${result.message || result.error || '未知错误'}`);
+                    }
+                } catch (error) {
+                    addLog(`[发送] ✗ TLS 原始 Record 错误 - ${error.message}`);
+                }
+                return;
+            }
+
+            // 非模板 TLS Socket 发送应用数据，由 SSL Socket 生成并加密 Record。
             if (isSocketTlsStack) {
                 const useIllegalPayload = fieldStates[PAYLOAD_FIELD] && !legalSendMode;
                 const payloadInput = document.getElementById(

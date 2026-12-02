@@ -48,7 +48,7 @@ const quickTemplates = [
     },
     {
         id: 'TLS_HELLO', name: 'TLS HELLO', requiresConnection: true,
-        protocols: ['IP', 'TCP', 'TLS'],
+        rawTemplate: true, protocols: ['IP', 'TCP', 'TLS'],
         legal: {
             'TCP.dstport': '443', 'TCP.flags': '0x18 (PSH+ACK)', 'TCP.options': '',
             'TLS.content_type': '0x16 (Handshake)', 'TLS.version': '0x0303',
@@ -58,7 +58,7 @@ const quickTemplates = [
     },
     {
         id: 'TLS_HELLO6', name: 'TLS HELLO6', requiresConnection: true,
-        protocols: ['IP', 'TCP', 'TLS'],
+        rawTemplate: true, protocols: ['IP', 'TCP', 'TLS'],
         legal: {
             'TCP.dstport': '443', 'TCP.flags': '0x18 (PSH+ACK)', 'TCP.options': '',
             'TLS.content_type': '0x16 (Handshake)', 'TLS.version': '0x0303',
@@ -68,7 +68,7 @@ const quickTemplates = [
     },
     {
         id: 'TLS_ALERT', name: 'TLS ALERT', requiresConnection: true,
-        protocols: ['IP', 'TCP', 'TLS'],
+        rawTemplate: true, protocols: ['IP', 'TCP', 'TLS'],
         legal: {
             'TCP.dstport': '443', 'TCP.flags': '0x18 (PSH+ACK)', 'TCP.options': '',
             'TLS.content_type': '0x15 (Alert)', 'TLS.version': '0x0303', 'TLS.length': 'auto',
@@ -77,7 +77,7 @@ const quickTemplates = [
     },
     {
         id: 'TLS_ALERT6', name: 'TLS ALERT6', requiresConnection: true,
-        protocols: ['IP', 'TCP', 'TLS'],
+        rawTemplate: true, protocols: ['IP', 'TCP', 'TLS'],
         legal: {
             'TCP.dstport': '443', 'TCP.flags': '0x18 (PSH+ACK)', 'TCP.options': '',
             'TLS.content_type': '0x15 (Alert)', 'TLS.version': '0x0303', 'TLS.length': 'auto',
@@ -93,6 +93,7 @@ const quickTemplates = [
         ['TCP_URG_UNSET', 'URG 未置位但指针非零', '0x18 (PSH+ACK)', '1', ['TCP.urgent_pointer']],
     ].map(([id, name, flags, urgentPointer, illegalFields]) => ({
         id, name, requiresConnection: true, protocols: ['IP', 'TCP'],
+        kind: illegalFields.length ? 'abnormal' : 'legal',
         legal: {
             'TCP.flags': flags, 'TCP.urgent_pointer': urgentPointer,
             'TCP.seq': '1000', 'TCP.ack': '2000', 'TCP.options': '',
@@ -111,16 +112,6 @@ function hasUsableHandshake() {
     );
 }
 
-function getQuickTemplateAbnormalFields(template) {
-    if (!template) return [];
-    if ((template.illegalFields || []).length) return [...template.illegalFields];
-    // 没有预置异常字段的模板也要提供明确、可复现的异常包。
-    if (template.protocols.includes('HTTP')) return ['HTTP.start_line'];
-    if (template.protocols.includes('TLS')) return ['TLS.content_type'];
-    if (template.protocols.includes('TCP')) return ['TCP.urgent_pointer'];
-    return [];
-}
-
 function updateQuickTemplateStates() {
     const connected = hasUsableHandshake();
     document.querySelectorAll('.quick-template-btn').forEach(button => {
@@ -131,23 +122,13 @@ function updateQuickTemplateStates() {
         button.classList.toggle('locked', locked);
         button.classList.toggle('unlocked', template.requiresConnection && connected);
         button.classList.toggle('active', template.id === activeQuickTemplateId);
+        button.classList.toggle('legal-template', template.kind !== 'abnormal');
         button.classList.toggle('abnormal-template', template.kind === 'abnormal');
+        button.dataset.packetKind = template.kind === 'abnormal' ? 'abnormal' : 'legal';
         button.setAttribute('aria-disabled', String(locked));
         button.title = locked
             ? '请先完成一键握手；修改目标参数后需重新握手'
             : '仅装载协议、字段和值，不发送报文';
-    });
-
-    const activeTemplate = quickTemplates.find(item => item.id === activeQuickTemplateId);
-    const sendLocked = !activeTemplate || (activeTemplate.requiresConnection && !connected);
-    ['quickLegalSendBtn', 'quickIllegalSendBtn'].forEach(id => {
-        const button = document.getElementById(id);
-        if (!button) return;
-        button.disabled = sendLocked;
-        button.setAttribute('aria-disabled', String(sendLocked));
-        button.title = sendLocked
-            ? (activeTemplate ? '请先完成一键握手；修改目标参数后需重新握手' : '请先选择快捷模板')
-            : '按当前发送控制参数装载模板并发送';
     });
 }
 
@@ -206,29 +187,6 @@ function loadQuickTemplate(templateId) {
     return true;
 }
 
-async function sendQuickTemplate(templateId, abnormal = false) {
-    const template = quickTemplates.find(item => item.id === templateId);
-    if (!template) {
-        showToast('请先选择快捷模板');
-        return;
-    }
-    if (!loadQuickTemplate(templateId)) return;
-
-    const abnormalFields = abnormal ? getQuickTemplateAbnormalFields(template) : [];
-    if (abnormal && !abnormalFields.length) {
-        showToast(`${template.name} 暂无可用的异常字段`);
-        return;
-    }
-    Object.keys(fieldStates).forEach(field => {
-        fieldStates[field] = abnormalFields.includes(field);
-    });
-    legalSendMode = !abnormal;
-    updateLegalSendBtn();
-    updateFieldButtons();
-    addLog(`[模板] ${abnormal ? '发送异常包' : '发送合法包'}：${template.name}`);
-    await sendPacket();
-}
-
 function initQuickTemplates() {
     const container = document.getElementById('quickTemplateList');
     if (!container) return;
@@ -243,11 +201,5 @@ function initQuickTemplates() {
         button.addEventListener('click', () => loadQuickTemplate(template.id));
         container.appendChild(button);
     });
-    document.getElementById('quickLegalSendBtn')?.addEventListener(
-        'click', () => sendQuickTemplate(activeQuickTemplateId, false)
-    );
-    document.getElementById('quickIllegalSendBtn')?.addEventListener(
-        'click', () => sendQuickTemplate(activeQuickTemplateId, true)
-    );
     updateQuickTemplateStates();
 }

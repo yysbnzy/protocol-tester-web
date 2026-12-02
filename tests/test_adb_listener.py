@@ -396,22 +396,24 @@ def test_dynamic_firewall_rules_and_cleanup_with_manual_listener():
         assert result['firewall_rules'] == [
             {
                 'chain': 'SECURITY_INPUTCHECK',
-                'spec': '-i wlan0 -s 172.23.205.20 -d 172.23.200.194 -j ACCEPT',
+                'spec': (
+                    '-i wlan0 -s 172.23.205.20 -p tcp '
+                    '--dport 8080 -j ACCEPT'
+                ),
                 'direction': '入向',
             },
             {
                 'chain': 'OUTPUT',
-                'spec': '-o wlan0 -s 172.23.200.194 -d 172.23.205.20 -j ACCEPT',
+                'spec': (
+                    '-o wlan0 -d 172.23.205.20 -p tcp '
+                    '--sport 8080 -j ACCEPT'
+                ),
                 'direction': '出向',
             },
         ]
         assert len(device.rules) == 2
-        assert all(
-            '-p ' not in rule['spec'] and '--dport' not in rule['spec']
-            and '--sport' not in rule['spec']
-            for rule in result['firewall_rules']
-        )
-        assert '双向全部协议及端口流量' in '\n'.join(result['events'])
+        assert '172.23.205.20 ↔ 172.23.200.194:8080' in '\n'.join(result['events'])
+        assert '双向全部协议及端口流量' not in '\n'.join(result['events'])
 
         cleaned = manager.cleanup_listener(result)
 
@@ -421,8 +423,12 @@ def test_dynamic_firewall_rules_and_cleanup_with_manual_listener():
 
 
 def test_existing_firewall_rules_are_reused_and_not_deleted():
-    input_spec = '-i wlan0 -s 172.23.205.20 -d 172.23.200.194 -j ACCEPT'
-    output_spec = '-o wlan0 -s 172.23.200.194 -d 172.23.205.20 -j ACCEPT'
+    input_spec = (
+        '-i wlan0 -s 172.23.205.20 -p tcp --dport 8080 -j ACCEPT'
+    )
+    output_spec = (
+        '-o wlan0 -d 172.23.205.20 -p tcp --sport 8080 -j ACCEPT'
+    )
     device = _FakeFirewallDevice(existing={
         f'SECURITY_INPUTCHECK {input_spec}',
         f'OUTPUT {output_spec}',
@@ -470,7 +476,7 @@ def test_failed_handshake_cleans_firewall_but_not_manual_listener():
         'serial': '81814e81',
         'firewall_rules': [{
             'chain': 'SECURITY_INPUTCHECK',
-            'spec': '-i wlan0 -s 172.23.205.20 -d 172.23.200.194 -j ACCEPT',
+            'spec': '-i wlan0 -s 172.23.205.20 -p tcp --dport 80 -j ACCEPT',
         }],
         'events': ['防火墙临时放行已就绪'],
     }
@@ -510,7 +516,7 @@ def test_firewall_only_preparation_is_attached_and_cleaned_on_close():
         'serial': '81814e81',
         'firewall_rules': [{
             'chain': 'OUTPUT',
-            'spec': '-o wlan0 -s 172.23.200.194 -d 172.23.205.20 -j ACCEPT',
+            'spec': '-o wlan0 -d 172.23.205.20 -p tcp --sport 80 -j ACCEPT',
         }],
         'events': ['手工监听保持不变，防火墙规则由工具新增'],
     }

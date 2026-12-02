@@ -480,7 +480,7 @@ class ADBListenerManager:
     def _ensure_handshake_firewall(
         self, adb, serial, target_ip, target_port, source_ip, use_root, events
     ):
-        """为两个指定 IPv4 地址幂等放行全协议、全端口双向流量。"""
+        """为本次五元组幂等添加最小放行规则；原有规则只复用、不接管。"""
         try:
             source_ip = str(ipaddress.ip_address(source_ip))
             target_ip = str(ipaddress.ip_address(target_ip))
@@ -506,12 +506,18 @@ class ADBListenerManager:
         rules = [
             {
                 'chain': input_chain,
-                'spec': f'-i {input_interface} -s {source_ip} -d {target_ip} -j ACCEPT',
+                'spec': (
+                    f'-i {input_interface} -s {source_ip} -p tcp '
+                    f'--dport {target_port} -j ACCEPT'
+                ),
                 'direction': '入向',
             },
             {
                 'chain': 'OUTPUT',
-                'spec': f'-o {output_interface} -s {target_ip} -d {source_ip} -j ACCEPT',
+                'spec': (
+                    f'-o {output_interface} -d {source_ip} -p tcp '
+                    f'--sport {target_port} -j ACCEPT'
+                ),
                 'direction': '出向',
             },
         ]
@@ -550,8 +556,7 @@ class ADBListenerManager:
             added.append(rule)
 
         events.append(
-            f'防火墙临时放行已就绪：{source_ip} ↔ {target_ip}，'
-            '双向全部协议及端口流量；'
+            f'防火墙临时放行已就绪：{source_ip} ↔ {target_ip}:{target_port}，'
             f'入接口 {input_interface}，出接口 {output_interface}'
         )
         return True, added

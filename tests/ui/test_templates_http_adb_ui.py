@@ -14,7 +14,7 @@ def _open_app(page, app_url):
     page.wait_for_selector('[data-testid="quick-template-bar"]')
     page.wait_for_function(
         "typeof loadQuickTemplate === 'function' && "
-        "document.querySelectorAll('.quick-template-btn').length === 11"
+        "document.querySelectorAll('.quick-template-btn').length === 13"
     )
 
 
@@ -141,6 +141,85 @@ def test_http_template_has_blue_legal_and_red_abnormal_send_actions(page, app_ur
         'document.documentElement.scrollWidth <= window.innerWidth'
     )
     assert illegal_button.bounding_box()['height'] >= 44
+
+
+def test_dedicated_http_abnormal_template_loads_invalid_fields_without_sending(page, app_url):
+    """独立 HTTP 异常模板按钮可见、红色且装载后字段明确标红。"""
+    _open_app(page, app_url)
+    button = page.locator('[data-testid="template-HTTP_INVALID"]')
+    assert button.is_visible()
+    assert button.is_enabled()
+    assert button.inner_text() == 'HTTP 异常模板'
+    page.wait_for_timeout(350)
+    assert button.evaluate(
+        'element => getComputedStyle(element).backgroundColor'
+    ) == 'rgb(239, 68, 68)'
+
+    requests = []
+    page.on('request', lambda request: requests.append(urlparse(request.url).path))
+    button.click()
+
+    assert page.evaluate('selectedProtocols') == ['IP', 'TCP', 'HTTP']
+    assert page.evaluate('legalSendMode') is False
+    assert page.locator('#illegal-HTTP-start_line').input_value() == 'BROKEN REQUEST LINE'
+    assert page.locator('#illegal-HTTP-method').input_value() == 'G@T'
+    assert page.locator('#illegal-HTTP-version').input_value() == 'HTTP/9.9'
+    assert 'illegal' in (
+        page.locator('[data-testid="field-btn-HTTP-start_line"]').get_attribute('class') or ''
+    )
+    assert not SEND_PATHS.intersection(requests)
+
+    page.locator('#sendModeSelect').select_option('simulate')
+    with page.expect_request(
+        lambda request: request.url.endswith('/api/scapy/build-multi')
+    ) as build_request:
+        page.locator('[data-testid="send-btn"]').click()
+    body = build_request.value.post_data_json
+    assert set(body['illegal_fields_map']['HTTP']) == {
+        'HTTP.start_line', 'HTTP.method', 'HTTP.version'
+    }
+    assert body['illegal_values_map']['HTTP']['HTTP.start_line'] == 'BROKEN REQUEST LINE'
+
+
+def test_dedicated_tls_abnormal_template_preserves_raw_invalid_record(page, app_url):
+    """独立 TLS 异常模板不经过 TLS 库修复，真实异常字节可复核。"""
+    _open_app(page, app_url)
+    button = page.locator('[data-testid="template-TLS_INVALID"]')
+    assert button.is_visible()
+    assert button.inner_text() == 'TLS 异常模板'
+    assert not button.is_enabled()
+
+    page.evaluate("""() => {
+        tcpConnId = 'tls-invalid-conn';
+        tcpConnectionInfo = {tls_enabled: true};
+        tcpConnectionContext = getConnectionContextKey();
+        updateQuickTemplateStates();
+    }""")
+    assert button.is_enabled()
+    button.click()
+    assert page.evaluate('selectedProtocols') == ['IP', 'TCP', 'TLS']
+    assert page.evaluate('legalSendMode') is False
+    assert page.locator('#illegal-TLS-content_type').input_value().startswith('0xFF')
+    assert page.locator('#illegal-TLS-version').input_value() == '0xFFFF'
+    assert page.locator('#illegal-TLS-length').input_value() == '0'
+    assert page.evaluate('fieldStates["TLS.content_type"]') is True
+    assert page.evaluate('fieldStates["TLS.version"]') is True
+    assert page.evaluate('fieldStates["TLS.length"]') is True
+
+    page.locator('#sendModeSelect').select_option('simulate')
+    with page.expect_request(
+        lambda request: request.url.endswith('/api/scapy/build-multi')
+    ) as build_request:
+        page.locator('[data-testid="send-btn"]').click()
+    body = build_request.value.post_data_json
+    assert body['protocols'] == ['IP', 'TCP', 'TLS']
+    assert set(body['illegal_fields_map']['TLS']) == {
+        'TLS.content_type', 'TLS.version', 'TLS.length'
+    }
+    assert body['illegal_values_map']['TLS']['TLS.content_type'].startswith('0xFF')
+    assert body['illegal_values_map']['TLS']['TLS.version'] == '0xFFFF'
+    assert body['illegal_values_map']['TLS']['TLS.length'] == '0'
+    assert body['fields']['TLS']['payload'] == '010203'
 
 
 def test_connection_templates_unlock_relock_and_tls_template_preserves_send_controls(

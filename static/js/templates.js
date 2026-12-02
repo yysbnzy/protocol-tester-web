@@ -18,6 +18,35 @@ const quickTemplates = [
         payload: '',
     },
     {
+        id: 'HTTP_INVALID', name: 'HTTP 异常模板', requiresConnection: false,
+        kind: 'abnormal', protocols: ['IP', 'TCP', 'HTTP'],
+        legal: {
+            'TCP.flags': '0x18 (PSH+ACK)', 'TCP.options': '',
+            'HTTP.method': 'GET', 'HTTP.uri': '/', 'HTTP.version': 'HTTP/1.1',
+            'HTTP.content_length': 'auto', 'HTTP.transfer_encoding': '',
+        },
+        illegalFields: ['HTTP.start_line', 'HTTP.method', 'HTTP.version'],
+        illegal: {
+            'HTTP.start_line': 'BROKEN REQUEST LINE',
+            'HTTP.method': 'G@T', 'HTTP.version': 'HTTP/9.9',
+        },
+        payload: '',
+    },
+    {
+        id: 'TLS_INVALID', name: 'TLS 异常模板', requiresConnection: true,
+        kind: 'abnormal', rawTemplate: true, protocols: ['IP', 'TCP', 'TLS'],
+        legal: {
+            'TCP.dstport': '443', 'TCP.flags': '0x18 (PSH+ACK)', 'TCP.options': '',
+            'TLS.content_type': '0x16 (Handshake)', 'TLS.version': '0x0303',
+            'TLS.length': 'auto',
+        },
+        illegalFields: ['TLS.content_type', 'TLS.version', 'TLS.length'],
+        illegal: {
+            'TLS.content_type': '0xFF (INVALID)', 'TLS.version': '0xFFFF', 'TLS.length': '0',
+        },
+        payload: '010203',
+    },
+    {
         id: 'TLS_HELLO', name: 'TLS HELLO', requiresConnection: true,
         protocols: ['IP', 'TCP', 'TLS'],
         legal: {
@@ -102,6 +131,7 @@ function updateQuickTemplateStates() {
         button.classList.toggle('locked', locked);
         button.classList.toggle('unlocked', template.requiresConnection && connected);
         button.classList.toggle('active', template.id === activeQuickTemplateId);
+        button.classList.toggle('abnormal-template', template.kind === 'abnormal');
         button.setAttribute('aria-disabled', String(locked));
         button.title = locked
             ? '请先完成一键握手；修改目标参数后需重新握手'

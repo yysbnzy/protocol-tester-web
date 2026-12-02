@@ -398,6 +398,21 @@ body {
     font-weight: 600;
 }
 
+.quick-template-btn.abnormal-template:not(:disabled) {
+    border-color: var(--danger-red);
+    background: var(--danger-red);
+    color: #ffffff;
+    font-weight: 600;
+}
+
+.quick-template-btn.abnormal-template:hover:not(:disabled),
+.quick-template-btn.abnormal-template:focus-visible:not(:disabled) {
+    border-color: #dc2626;
+    background: #dc2626;
+    color: #ffffff;
+    outline-color: var(--danger-red);
+}
+
 .quick-template-btn:disabled,
 .quick-template-btn.locked {
     border-color: var(--border-color);

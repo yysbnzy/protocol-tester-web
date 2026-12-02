@@ -254,7 +254,7 @@ test.describe('Protocol Tester Web UI', () => {
     expect(attackRequest.packet_data).toEqual({ payload: 'A1B2C3D4' });
   });
 
-  // 25. HTTP GET 模板只装载四区，发送控制参数保持不变且没有发送/握手请求
+  // 25. HTTP-无字段模板只装载四区，发送控制参数保持不变且没有发送/握手请求
   test('HTTP template loads fields without sending or changing send controls', async ({ page }) => {
     await page.waitForSelector('[data-testid="template-HTTP_GET"]');
     await page.locator('[data-testid="target-ip"]').fill('192.168.2.20');
@@ -289,11 +289,11 @@ test.describe('Protocol Tester Web UI', () => {
     expect(requests.filter(path => [
       '/api/scapy/send', '/api/tcp/send', '/api/tcp/attack', '/api/tcp/handshake',
     ].includes(path))).toEqual([]);
-    await expect(page.locator('[data-testid="log-output"]')).toHaveValue(/已装载模板：HTTP GET.*未发送/);
+    await expect(page.locator('[data-testid="log-output"]')).toHaveValue(/已装载模板：HTTP-无字段.*未发送/);
   });
 
-  // 26. 握手解锁 TLS HELLO，显式模拟发送后还原参考 Record，不重复添加 Record 头
-  test('TLS HELLO template rebuilds exact reference record after explicit simulate send', async ({ page }) => {
+  // 26. 握手解锁 TLS-无字段，显式模拟发送后还原参考 Record，不重复添加 Record 头
+  test('TLS legal template rebuilds exact reference record after explicit simulate send', async ({ page }) => {
     await page.route('**/api/tcp/handshake', route => route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -313,11 +313,14 @@ test.describe('Protocol Tester Web UI', () => {
     await page.locator('[data-testid="handshake-btn"]').click();
     await expect(helloButton).toBeEnabled();
 
-    const expectedRecord = await page.evaluate(() => TLS_HELLO_RECORD_HEX);
+    const expectedRecord = await page.evaluate(() => {
+      const payloadLength = TLS_HELLO_HEX.length / 2;
+      return `160303${payloadLength.toString(16).padStart(4, '0')}${TLS_HELLO_HEX}`;
+    });
     await helloButton.click();
     await expect(page.locator('[data-testid="target-port"]')).toHaveValue('8443');
     await expect(page.locator('[data-testid="input-legal-TCP-dstport"]')).toHaveValue('443');
-    await expect(page.locator('[data-testid="field-btn-TLS-length"]')).toHaveClass(/selected/);
+    await expect(page.locator('[data-testid="field-btn-TLS-length"]')).not.toHaveClass(/selected/);
     const responsePromise = page.waitForResponse(response =>
       response.url().includes('/api/scapy/build-multi') && response.request().method() === 'POST'
     );

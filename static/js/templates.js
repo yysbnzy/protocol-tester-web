@@ -6,6 +6,17 @@ const TLS_HELLO_RECORD_HEX = '160303003901000035030301c266e04c2921335a9b3c4a486d
 const TLS_HELLO_HEX = TLS_HELLO_RECORD_HEX.slice(10);
 let activeQuickTemplateId = null;
 
+function getQuickTemplateName(template) {
+    const protocol = template.protocols.at(-1) || 'UNKNOWN';
+    const illegalField = (template.illegalFields || [])[0];
+    if (template.kind === 'abnormal' && illegalField) {
+        const separator = illegalField.indexOf('.');
+        const field = separator >= 0 ? illegalField.slice(separator + 1) : illegalField;
+        return `${protocol}-${field}`;
+    }
+    return `${protocol}-无字段`;
+}
+
 const quickTemplates = [
     {
         id: 'HTTP_GET', name: 'HTTP GET', requiresConnection: false,
@@ -184,7 +195,7 @@ function loadQuickTemplate(templateId) {
     updateFieldButtons();
     updateValuesDisplay();
     updateQuickTemplateStates();
-    addLog(`[模板] 已装载模板：${template.name}（仅更新协议、字段和值，未发送）`);
+    addLog(`[模板] 已装载模板：${getQuickTemplateName(template)}（仅更新协议、字段和值，未发送）`);
     return true;
 }
 
@@ -198,7 +209,7 @@ function initQuickTemplates() {
         button.className = 'quick-template-btn';
         button.dataset.templateId = template.id;
         button.dataset.testid = `template-${template.id}`;
-        button.textContent = template.name;
+        button.textContent = getQuickTemplateName(template);
         button.addEventListener('click', () => loadQuickTemplate(template.id));
         container.appendChild(button);
     });

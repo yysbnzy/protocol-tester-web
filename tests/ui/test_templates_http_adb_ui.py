@@ -89,7 +89,7 @@ def test_http_template_only_loads_four_regions_and_never_sends(page, app_url):
     })""") == before
     assert not SEND_PATHS.intersection(requests)
     log_text = page.locator('[data-testid="log-output"]').input_value()
-    assert '已装载模板：HTTP GET' in log_text
+    assert '已装载模板：HTTP-无字段' in log_text
     assert '[发送] ✓' not in log_text
 
 
@@ -106,6 +106,7 @@ def test_quick_template_buttons_show_packet_kind_without_extra_send_actions(page
 
     for template_id in ('HTTP_GET', 'TLS_ALERT'):
         button = page.locator(f'[data-testid="template-{template_id}"]')
+        assert button.inner_text().endswith('-无字段')
         assert button.get_attribute('data-packet-kind') == 'legal'
         assert button.evaluate(
             'element => getComputedStyle(element).backgroundColor'
@@ -115,6 +116,9 @@ def test_quick_template_buttons_show_packet_kind_without_extra_send_actions(page
         'TCP_URG_FFFF', 'TCP_URG_UNSET',
     ):
         button = page.locator(f'[data-testid="template-{template_id}"]')
+        assert button.inner_text().endswith((
+            '-start_line', '-content_type', '-urgent_pointer'
+        ))
         assert button.get_attribute('data-packet-kind') == 'abnormal'
         assert button.evaluate(
             'element => getComputedStyle(element).backgroundColor'
@@ -141,7 +145,7 @@ def test_dedicated_http_abnormal_template_loads_invalid_fields_without_sending(p
     button = page.locator('[data-testid="template-HTTP_INVALID"]')
     assert button.is_visible()
     assert button.is_enabled()
-    assert button.inner_text() == 'HTTP 异常模板'
+    assert button.inner_text() == 'HTTP-start_line'
     page.wait_for_timeout(350)
     assert button.evaluate(
         'element => getComputedStyle(element).backgroundColor'
@@ -204,7 +208,7 @@ def test_dedicated_tls_abnormal_template_preserves_raw_invalid_record(page, app_
     _open_app(page, app_url)
     button = page.locator('[data-testid="template-TLS_INVALID"]')
     assert button.is_visible()
-    assert button.inner_text() == 'TLS 异常模板'
+    assert button.inner_text() == 'TLS-content_type'
     assert not button.is_enabled()
 
     page.evaluate("""() => {

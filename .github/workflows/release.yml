@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号 (如: v3.4.1)'
+        description: '版本号 (如: v3.4.2)'
         required: true
-        default: 'v3.4.1'
+        default: 'v3.4.2'
   # 推送 tag 时自动触发
   push:
     tags:

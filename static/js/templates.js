@@ -1,12 +1,37 @@
 /* 快捷模板：只回填协议、字段、合法值和非法值，不发送、不握手。 */
 // 参考程序保存完整 Record；页面 Payload 只取五字节 Record 头之后的内容，避免重复封装。
-const TLS_ALERT_RECORD_HEX = '1503030002026e';
-const TLS_ALERT_HEX = TLS_ALERT_RECORD_HEX.slice(10);
-const TLS_HELLO_RECORD_HEX = '160303003901000035030301c266e04c2921335a9b3c4a486d03a4f8ac74618aaafdfaf1bcb3f8b7bb6f99206d7d04459543d1688f0231358c332b3650ef3ec77db61ae9a79b768088622710003e130213031301c02cc030009fcca9cca8ccaac02bc02f009ec024c028006bc023c0270067c00ac0140039c009c0130033009d009c003d003c0035002f00ff010001750000001d001b0000187765696368656e78696e616e2e696470732e67782e6d616e000b000403000102000a00160014001d0017001e0019001801000101010201030104337400000010000e000c02683208687474702f312e31001600000017000000310000000d002a0028040305030603080708080809080a080b080408050806040105010601030303010302040205020602002b00050403040303002d00020101003300260024001d0020d44fcbdb1771b216021a4b8d322a5d771258e0cf5a6ad1e8788dd01095b8a54d001500a5000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000';
-const TLS_HELLO_HEX = TLS_HELLO_RECORD_HEX.slice(10);
+const TLS_ALERT_HEX = '026e';
+function tlsHexLength(byteLength, digits) {
+    return byteLength.toString(16).padStart(digits, '0');
+}
+
+function tlsExtension(type, data) {
+    return type + tlsHexLength(data.length / 2, 4) + data;
+}
+
+function buildTlsClientHelloPayload(version) {
+    const random = Array.from({ length: 32 }, (_, index) =>
+        index.toString(16).padStart(2, '0')
+    ).join('');
+    const suites = version === '0x0303'
+        ? 'c02fc030009c009d002f0035' : '002f0035';
+    let extensions = tlsExtension('000a', '00020017')
+        + tlsExtension('000b', '0100');
+    if (version === '0x0303') {
+        extensions += tlsExtension('000d', '00080401050106010403');
+    }
+    const body = version.slice(2) + random + '00'
+        + tlsHexLength(suites.length / 2, 4) + suites + '0100'
+        + tlsHexLength(extensions.length / 2, 4) + extensions;
+    return '01' + tlsHexLength(body.length / 2, 6) + body;
+}
+
+const TLS_HELLO_HEX = buildTlsClientHelloPayload('0x0303');
 let activeQuickTemplateId = null;
 
 function getQuickTemplateName(template) {
+    // TLS 模板需要同时区分协议版本、Alert 用途和错误值，使用显式完整名称。
+    if (template.label) return template.label;
     const protocol = template.protocols.at(-1) || 'UNKNOWN';
     const illegalField = (template.illegalFields || [])[0];
     if (template.kind === 'abnormal' && illegalField) {
@@ -15,6 +40,26 @@ function getQuickTemplateName(template) {
         return `${protocol}-${field}`;
     }
     return `${protocol}-无字段`;
+}
+
+function makeTlsTemplate({
+    id, label, version = '0x0303', contentType = '0x16 (Handshake)',
+    payload, kind = 'legal', illegalFields = [], illegal = {},
+}) {
+    return {
+        id, name: label, label, kind, requiresConnection: true,
+        rawTemplate: true, protocols: ['IP', 'TCP', 'TLS'],
+        legal: {
+            'TCP.dstport': '443', 'TCP.flags': '0x18 (PSH+ACK)', 'TCP.options': '',
+            'TLS.content_type': contentType, 'TLS.version': version, 'TLS.length': 'auto',
+        },
+        illegalFields,
+        illegal: {
+            'TLS.content_type': '0xFF (INVALID)', 'TLS.version': '0xFFFF', 'TLS.length': '0',
+            ...illegal,
+        },
+        payload,
+    };
 }
 
 const quickTemplates = [
@@ -43,58 +88,45 @@ const quickTemplates = [
         },
         payload: '',
     },
-    {
-        id: 'TLS_INVALID', name: 'TLS 异常模板', requiresConnection: true,
-        kind: 'abnormal', rawTemplate: true, protocols: ['IP', 'TCP', 'TLS'],
-        legal: {
-            'TCP.dstport': '443', 'TCP.flags': '0x18 (PSH+ACK)', 'TCP.options': '',
-            'TLS.content_type': '0x16 (Handshake)', 'TLS.version': '0x0303',
-            'TLS.length': 'auto',
-        },
-        illegalFields: ['TLS.content_type'],
-        illegal: {
-            'TLS.content_type': '0xFF (INVALID)', 'TLS.version': '0xFFFF', 'TLS.length': '0',
-        },
-        payload: '010203',
-    },
-    {
-        id: 'TLS_HELLO', name: 'TLS HELLO', requiresConnection: true,
-        rawTemplate: true, protocols: ['IP', 'TCP', 'TLS'],
-        legal: {
-            'TCP.dstport': '443', 'TCP.flags': '0x18 (PSH+ACK)', 'TCP.options': '',
-            'TLS.content_type': '0x16 (Handshake)', 'TLS.version': '0x0303',
-        },
-        illegalFields: [], illegal: {},
-        payload: TLS_HELLO_HEX,
-    },
-    {
-        id: 'TLS_HELLO6', name: 'TLS HELLO6', requiresConnection: true,
-        rawTemplate: true, protocols: ['IP', 'TCP', 'TLS'],
-        legal: {
-            'TCP.dstport': '443', 'TCP.flags': '0x18 (PSH+ACK)', 'TCP.options': '',
-            'TLS.content_type': '0x16 (Handshake)', 'TLS.version': '0x0303',
-        },
-        illegalFields: [], illegal: {},
-        payload: TLS_HELLO_HEX,
-    },
-    {
-        id: 'TLS_ALERT', name: 'TLS ALERT', requiresConnection: true,
-        rawTemplate: true, protocols: ['IP', 'TCP', 'TLS'],
-        legal: {
-            'TCP.dstport': '443', 'TCP.flags': '0x18 (PSH+ACK)', 'TCP.options': '',
-            'TLS.content_type': '0x15 (Alert)', 'TLS.version': '0x0303', 'TLS.length': 'auto',
-        },
-        payload: TLS_ALERT_HEX,
-    },
-    {
-        id: 'TLS_ALERT6', name: 'TLS ALERT6', requiresConnection: true,
-        rawTemplate: true, protocols: ['IP', 'TCP', 'TLS'],
-        legal: {
-            'TCP.dstport': '443', 'TCP.flags': '0x18 (PSH+ACK)', 'TCP.options': '',
-            'TLS.content_type': '0x15 (Alert)', 'TLS.version': '0x0303', 'TLS.length': 'auto',
-        },
-        payload: TLS_ALERT_HEX,
-    },
+    ...[
+        ['TLS_HELLO10', 'TLS-1.0', '0x0301'],
+        ['TLS_HELLO11', 'TLS-1.1', '0x0302'],
+        ['TLS_HELLO', 'TLS-1.2', '0x0303'],
+    ].map(([id, label, version]) => makeTlsTemplate({
+        id, label, version, payload: buildTlsClientHelloPayload(version),
+    })),
+    // 标准 Alert 是合法编码的错误通知，不属于字段格式异常，因此保持蓝色。
+    ...[
+        ['TLS_ALERT_CLOSE_NOTIFY', 'close_notify', '0100'],
+        ['TLS_ALERT_UNEXPECTED_MESSAGE', 'unexpected_message', '020a'],
+        ['TLS_ALERT_BAD_RECORD_MAC', 'bad_record_mac', '0214'],
+        ['TLS_ALERT_RECORD_OVERFLOW', 'record_overflow', '0216'],
+        ['TLS_ALERT_HANDSHAKE_FAILURE', 'handshake_failure', '0228'],
+        ['TLS_ALERT_DECODE_ERROR', 'decode_error', '0232'],
+        ['TLS_ALERT_PROTOCOL_VERSION', 'protocol_version', '0246'],
+        ['TLS_ALERT', 'unsupported_extension', TLS_ALERT_HEX],
+    ].map(([id, alertName, payload]) => makeTlsTemplate({
+        id, label: `TLS-ALERT_${alertName}-无字段`,
+        contentType: '0x15 (Alert)', payload,
+    })),
+    // 每个异常模板只启用一个非法字段；其他非法值仅供手动切换，不叠加使用。
+    makeTlsTemplate({
+        id: 'TLS_INVALID', label: 'TLS-content_type=0xFF', kind: 'abnormal',
+        illegalFields: ['TLS.content_type'], payload: '010203',
+    }),
+    makeTlsTemplate({
+        id: 'TLS_INVALID_VERSION', label: 'TLS-version=0xFFFF', kind: 'abnormal',
+        illegalFields: ['TLS.version'], payload: '010203',
+    }),
+    makeTlsTemplate({
+        id: 'TLS_INVALID_LENGTH', label: 'TLS-length=0', kind: 'abnormal',
+        illegalFields: ['TLS.length'], payload: '010203',
+    }),
+    makeTlsTemplate({
+        id: 'TLS_INVALID_ALERT_PAYLOAD', label: 'TLS-payload=0300', kind: 'abnormal',
+        contentType: '0x15 (Alert)', payload: '0100',
+        illegalFields: [PAYLOAD_FIELD], illegal: { [PAYLOAD_FIELD]: '0300' },
+    }),
     ...[
         ['TCP_URG', 'TCP URG 标准', '0x20 (URG)', '1', []],
         ['TCP_URG_PSH', 'TCP URG＋PSH', '0x28 (URG+PSH)', '1', []],

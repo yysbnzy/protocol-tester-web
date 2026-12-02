@@ -10,16 +10,63 @@ SEND_PATHS = {
 
 
 def _open_app(page, app_url):
-    page.goto(app_url)
+    # 等待网卡、默认值、ADB 初始状态请求结束，避免异步回写干扰后续断言。
+    page.goto(app_url, wait_until='networkidle')
     page.wait_for_selector('[data-testid="quick-template-bar"]')
     page.wait_for_function(
         "typeof loadQuickTemplate === 'function' && "
-        "document.querySelectorAll('.quick-template-btn').length === 13"
+        "document.querySelectorAll('.quick-template-btn').length === 23"
     )
 
 
 def _is_template_enabled(page, template_id):
     return page.locator(f'[data-testid="template-{template_id}"]').is_enabled()
+
+
+def _enable_plain_socket_templates(page):
+    page.locator('#sendModeSelect').select_option('socket')
+    page.evaluate("""() => {
+        tcpConnId = 'plain-tls-test-conn';
+        tcpConnectionInfo = {tls_enabled: false};
+        tcpConnectionContext = getConnectionContextKey();
+        updateQuickTemplateStates();
+    }""")
+
+
+def _intercept_socket_attacks(page):
+    def handle_attack(route):
+        body = route.request.post_data_json
+        total_sent = len(bytes.fromhex(body['packet_data']['hex']))
+        route.fulfill(
+            status=200,
+            content_type='application/json',
+            json={
+                'success': True, 'total_sent': total_sent,
+                'connection_alive': True, 'message': '浏览器拦截测试',
+            },
+        )
+
+    page.route('**/api/tcp/attack', handle_attack)
+
+
+def _send_raw_template(page, template_id):
+    page.locator(f'[data-testid="template-{template_id}"]').click()
+    page.wait_for_function(
+        'templateId => activeQuickTemplateId === templateId', arg=template_id
+    )
+    # 等上一次发送的响应处理结束，再读取本次请求，防止循环断言串到前一模板。
+    page.locator('[data-testid="log-output"]').evaluate('element => { element.value = ""; }')
+    with page.expect_response('**/api/assemble') as assembled:
+        with page.expect_response('**/api/tcp/attack') as attacked:
+            page.locator('[data-testid="send-btn"]').click()
+    page.wait_for_function(
+        "document.querySelector('[data-testid=\"log-output\"]').value.includes("
+        "'TLS 原始 Record 已发送')"
+    )
+    return (
+        assembled.value.request.post_data_json,
+        attacked.value.request.post_data_json,
+    )
 
 
 def test_osi_groups_and_http_tls_auto_stack(page, app_url):
@@ -98,6 +145,7 @@ def test_quick_template_buttons_show_packet_kind_without_extra_send_actions(page
     _open_app(page, app_url)
     assert page.locator('[data-testid="quick-legal-send-btn"]').count() == 0
     assert page.locator('[data-testid="quick-illegal-send-btn"]').count() == 0
+    assert page.locator('.quick-template-hint').count() == 0
     page.wait_for_timeout(350)
     assert page.evaluate("""() => quickTemplates
         .filter(template => template.kind === 'abnormal')
@@ -111,14 +159,16 @@ def test_quick_template_buttons_show_packet_kind_without_extra_send_actions(page
         assert button.evaluate(
             'element => getComputedStyle(element).backgroundColor'
         ) == 'rgb(14, 165, 233)'
-    for template_id in (
-        'HTTP_INVALID', 'TLS_INVALID', 'TCP_URG_OVERFLOW',
-        'TCP_URG_FFFF', 'TCP_URG_UNSET',
-    ):
+    abnormal_names = {
+        'HTTP_INVALID': 'HTTP-start_line',
+        'TLS_INVALID': 'TLS-content_type=0xFF',
+        'TCP_URG_OVERFLOW': 'TCP-urgent_pointer',
+        'TCP_URG_FFFF': 'TCP-urgent_pointer',
+        'TCP_URG_UNSET': 'TCP-urgent_pointer',
+    }
+    for template_id, expected_name in abnormal_names.items():
         button = page.locator(f'[data-testid="template-{template_id}"]')
-        assert button.inner_text().endswith((
-            '-start_line', '-content_type', '-urgent_pointer'
-        ))
+        assert button.inner_text() == expected_name
         assert button.get_attribute('data-packet-kind') == 'abnormal'
         assert button.evaluate(
             'element => getComputedStyle(element).backgroundColor'
@@ -208,7 +258,7 @@ def test_dedicated_tls_abnormal_template_preserves_raw_invalid_record(page, app_
     _open_app(page, app_url)
     button = page.locator('[data-testid="template-TLS_INVALID"]')
     assert button.is_visible()
-    assert button.inner_text() == 'TLS-content_type'
+    assert button.inner_text() == 'TLS-content_type=0xFF'
     assert not button.is_enabled()
 
     page.evaluate("""() => {
@@ -257,6 +307,146 @@ def test_dedicated_tls_abnormal_template_preserves_raw_invalid_record(page, app_
     assert body['fields']['TLS']['version'] == '0x0303'
     assert body['fields']['TLS']['length'] == '0'
     assert body['fields']['TLS']['payload'] == '010203'
+
+
+def test_tls_clienthello_versions_and_common_alerts_send_exact_records(page, app_url):
+    """三种 ClientHello 长度自洽，八种 Alert 均按标准七字节 Record 发送。"""
+    _open_app(page, app_url)
+    tls_templates = page.evaluate("""() => quickTemplates
+        .filter(template => template.protocols.at(-1) === 'TLS')
+        .map(template => ({id: template.id, name: getQuickTemplateName(template)}))
+    """)
+    assert len(tls_templates) == 15
+    assert len({template['name'] for template in tls_templates}) == 15
+    assert 'TLS_HELLO6' not in {template['id'] for template in tls_templates}
+    assert 'TLS_ALERT6' not in {template['id'] for template in tls_templates}
+
+    _enable_plain_socket_templates(page)
+    _intercept_socket_attacks(page)
+    hello_cases = (
+        ('TLS_HELLO10', 'TLS-1.0', '0x0301'),
+        ('TLS_HELLO11', 'TLS-1.1', '0x0302'),
+        ('TLS_HELLO', 'TLS-1.2', '0x0303'),
+    )
+    for template_id, expected_name, version in hello_cases:
+        button = page.locator(f'[data-testid="template-{template_id}"]')
+        assert button.inner_text() == expected_name
+        assert button.get_attribute('data-packet-kind') == 'legal'
+        assemble, attack = _send_raw_template(page, template_id)
+        assert assemble['illegal_fields'] == []
+        assert assemble['fields']['version'] == version
+        assert assemble['fields']['length'] == 'auto'
+
+        record = bytes.fromhex(attack['packet_data']['hex'])
+        assert record[0] == 0x16
+        assert record[1:3] == int(version, 16).to_bytes(2, 'big')
+        assert int.from_bytes(record[3:5], 'big') == len(record) - 5
+        handshake = record[5:]
+        assert handshake[0] == 0x01
+        assert int.from_bytes(handshake[1:4], 'big') == len(handshake) - 4
+
+        body = handshake[4:]
+        assert body[:2] == int(version, 16).to_bytes(2, 'big')
+        assert body[2:34] == bytes(range(32))
+        assert body[34] == 0  # 空 Session ID
+        offset = 35
+        suites_length = int.from_bytes(body[offset:offset + 2], 'big')
+        offset += 2
+        expected_suites = (
+            'c02fc030009c009d002f0035' if version == '0x0303' else '002f0035'
+        )
+        assert suites_length == len(bytes.fromhex(expected_suites))
+        assert body[offset:offset + suites_length] == bytes.fromhex(expected_suites)
+        offset += suites_length
+        compression_length = body[offset]
+        offset += 1
+        assert body[offset:offset + compression_length] == b'\x00'
+        offset += compression_length
+        extensions_length = int.from_bytes(body[offset:offset + 2], 'big')
+        offset += 2
+        assert extensions_length == len(body) - offset
+
+        extension_types = set()
+        while offset < len(body):
+            extension_type = body[offset:offset + 2].hex()
+            extension_length = int.from_bytes(body[offset + 2:offset + 4], 'big')
+            offset += 4
+            assert offset + extension_length <= len(body)
+            extension_types.add(extension_type)
+            offset += extension_length
+        assert offset == len(body)
+        assert {'000a', '000b'}.issubset(extension_types)
+        assert ('000d' in extension_types) is (version == '0x0303')
+
+    alert_cases = (
+        ('TLS_ALERT_CLOSE_NOTIFY', 'close_notify', '0100'),
+        ('TLS_ALERT_UNEXPECTED_MESSAGE', 'unexpected_message', '020a'),
+        ('TLS_ALERT_BAD_RECORD_MAC', 'bad_record_mac', '0214'),
+        ('TLS_ALERT_RECORD_OVERFLOW', 'record_overflow', '0216'),
+        ('TLS_ALERT_HANDSHAKE_FAILURE', 'handshake_failure', '0228'),
+        ('TLS_ALERT_DECODE_ERROR', 'decode_error', '0232'),
+        ('TLS_ALERT_PROTOCOL_VERSION', 'protocol_version', '0246'),
+        ('TLS_ALERT', 'unsupported_extension', '026e'),
+    )
+    for template_id, alert_name, payload in alert_cases:
+        button = page.locator(f'[data-testid="template-{template_id}"]')
+        assert button.inner_text() == f'TLS-ALERT_{alert_name}-无字段'
+        assert button.get_attribute('data-packet-kind') == 'legal'
+        assemble, attack = _send_raw_template(page, template_id)
+        assert assemble['illegal_fields'] == []
+        assert assemble['fields']['content_type'] == '0x15 (Alert)'
+        assert assemble['fields']['version'] == '0x0303'
+        assert assemble['fields']['payload'] == payload
+        assert attack['packet_data'] == {'hex': f'1503030002{payload}'}
+
+
+def test_tls_single_field_error_templates_send_controlled_exact_records(page, app_url):
+    """四类红色模板只错一个字段，尤其非法 Alert Payload 不再误取合法值。"""
+    _open_app(page, app_url)
+    _enable_plain_socket_templates(page)
+    _intercept_socket_attacks(page)
+    cases = (
+        (
+            'TLS_INVALID', 'TLS-content_type=0xFF', 'TLS.content_type',
+            'TLS.content_type', 'ff03030003010203',
+            {'content_type': '0xFF (INVALID)', 'version': '0x0303',
+             'length': 'auto', 'payload': '010203'},
+        ),
+        (
+            'TLS_INVALID_VERSION', 'TLS-version=0xFFFF', 'TLS.version',
+            'TLS.version', '16ffff0003010203',
+            {'content_type': '0x16 (Handshake)', 'version': '0xFFFF',
+             'length': 'auto', 'payload': '010203'},
+        ),
+        (
+            'TLS_INVALID_LENGTH', 'TLS-length=0', 'TLS.length',
+            'TLS.length', '1603030000010203',
+            {'content_type': '0x16 (Handshake)', 'version': '0x0303',
+             'length': '0', 'payload': '010203'},
+        ),
+        (
+            'TLS_INVALID_ALERT_PAYLOAD', 'TLS-payload=0300', 'Payload.payload',
+            'TLS.payload', '15030300020300',
+            {'content_type': '0x15 (Alert)', 'version': '0x0303',
+             'length': 'auto', 'payload': '0300'},
+        ),
+    )
+    for (
+        template_id, expected_name, state_field, backend_field,
+        expected_record, expected_fields,
+    ) in cases:
+        button = page.locator(f'[data-testid="template-{template_id}"]')
+        assert button.inner_text() == expected_name
+        assert button.get_attribute('data-packet-kind') == 'abnormal'
+        assemble, attack = _send_raw_template(page, template_id)
+        active_fields = page.evaluate(
+            "Object.keys(fieldStates).filter(field => fieldStates[field])"
+        )
+        assert active_fields == [state_field]
+        assert assemble['illegal_fields'] == [backend_field]
+        for field, expected_value in expected_fields.items():
+            assert assemble['fields'][field] == expected_value
+        assert attack['packet_data'] == {'hex': expected_record}
 
 
 def test_tls_alert_quick_template_sends_raw_record_over_plain_tcp_socket(page, app_url):

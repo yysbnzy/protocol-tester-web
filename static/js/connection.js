@@ -245,7 +245,8 @@
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                             protocol: 'TLS',
-                            fields: buildPacketData('TLS', tlsIllegalFields),
+                            // 字段值读取必须看到原始 Payload.payload 状态；后端列表仍使用 TLS.payload。
+                            fields: buildPacketData('TLS', illegalFields),
                             illegal_fields: tlsIllegalFields,
                         })
                     });

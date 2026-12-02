@@ -2,6 +2,30 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [v3.4.7] - 2026-12-02
+
+### 新增
+
+- **TLS 常用检测模板**：新增 TLS 1.0、TLS 1.1、TLS 1.2 标准小型 ClientHello，Record、Handshake、Cipher Suites 与 Extensions 长度均按实际内容生成
+- 新增 `close_notify`、`unexpected_message`、`bad_record_mac`、`record_overflow`、`handshake_failure`、`decode_error`、`protocol_version`、`unsupported_extension` 八种标准 Alert；这些 Alert 属于合法编码的错误通知，按钮保持蓝色
+- 新增 Content Type `0xFF`、Version `0xFFFF`、Length `0`、Alert Payload `0300` 四类红色单字段异常模板，名称直接标明用途和错误值
+
+### 变更
+
+- 快捷模板总数调整为 23 个；移除内容重复的 `TLS_HELLO6`、`TLS_ALERT6`，保留 `TLS_HELLO`、`TLS_ALERT`、`TLS_INVALID` 作为兼容入口
+- TLS 版本模板改用 `TLS-1.0`、`TLS-1.1`、`TLS-1.2` 区分，Alert 模板保留具体用途名称；唯一非法字段、字段按钮红色联动及点击模板不自动发送的行为保持不变
+- 删除快捷栏“蓝色为合法包，红色为异常包；装载后使用主发送按钮”提示文字，仅通过按钮颜色区分合法与异常模板
+
+### 修复
+
+- **原始 TLS Socket 的非法 Payload 读取**：组包字段值按完整字段状态读取，确保界面选择 `Payload.payload = 0300` 后实际发送 `15 03 03 00 02 03 00`，不再误用合法 Payload
+
+### 测试
+
+- 后端全量：**229 通过 / 10 跳过**
+- Python 浏览器回归：**16 通过**；JavaScript 浏览器回归：**29 通过**
+- 逐一核对三种 ClientHello 的结构和长度、八种 Alert 的精确七字节 Record，以及四类异常帧的唯一非法字段与实际发送字节；桌面和 390px 手机端无页面横向溢出，手机模板触控高度为 44px
+
 ## [v3.4.6] - 2026-12-02
 
 ### 变更

@@ -292,7 +292,7 @@ test.describe('Protocol Tester Web UI', () => {
     await expect(page.locator('[data-testid="log-output"]')).toHaveValue(/已装载模板：HTTP-无字段.*未发送/);
   });
 
-  // 26. 握手解锁 TLS-无字段，显式模拟发送后还原参考 Record，不重复添加 Record 头
+  // 26. 握手解锁 TLS-1.2，显式模拟发送后还原参考 Record，不重复添加 Record 头
   test('TLS legal template rebuilds exact reference record after explicit simulate send', async ({ page }) => {
     await page.route('**/api/tcp/handshake', route => route.fulfill({
       status: 200,
@@ -307,6 +307,7 @@ test.describe('Protocol Tester Web UI', () => {
       body: JSON.stringify({ success: true, state: 'established' }),
     }));
     const helloButton = page.locator('[data-testid="template-TLS_HELLO"]');
+    await expect(helloButton).toHaveText('TLS-1.2');
     await expect(helloButton).toBeDisabled();
     await page.locator('[data-testid="target-port"]').fill('8443');
     await page.locator('[data-testid="send-mode-select"]').selectOption('simulate');

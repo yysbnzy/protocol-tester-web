@@ -68,10 +68,9 @@ function renderFieldButtons() {
                             btn.dataset.testid = 'field-btn-' + protocol + '-' + fieldShort;
                             btn.dataset.field = field;
                             btn.textContent = getFieldDisplayName(field);
-                            // Bug Fix 2: 恢复字段按钮的选中状态
-                            if (fieldStates[field]) {
-                                btn.classList.add('selected'); // 如果有选中样式的话
-                            }
+                            // 非法字段按钮与字段状态同步变红；合法字段保持蓝色。
+                            if (fieldStates[field]) btn.classList.add('selected', 'illegal');
+                            btn.setAttribute('aria-pressed', String(Boolean(fieldStates[field])));
                             btn.onclick = () => toggleField(field);
                             container.appendChild(btn);
                         });
@@ -91,6 +90,8 @@ function renderFieldButtons() {
                 button.dataset.testid = 'field-btn-Payload-payload';
                 button.dataset.field = PAYLOAD_FIELD;
                 button.textContent = 'Payload';
+                button.classList.toggle('illegal', Boolean(fieldStates[PAYLOAD_FIELD]));
+                button.setAttribute('aria-pressed', String(Boolean(fieldStates[PAYLOAD_FIELD])));
                 button.onclick = () => toggleField(PAYLOAD_FIELD);
                 container.appendChild(button);
             }
@@ -398,14 +399,18 @@ function toggleProtocol(protocol) {
 }
 
 function toggleField(field) {
-            legalSendMode = false;
+            const enableIllegal = !fieldStates[field];
+            // 控制变量：启用一个非法字段时，自动取消其他字段的非法状态。
+            Object.keys(fieldStates).forEach(key => {
+                fieldStates[key] = enableIllegal ? key === field : false;
+            });
+            legalSendMode = !enableIllegal;
             updateLegalSendBtn();
-            fieldStates[field] = !fieldStates[field];
             updateFieldButtons();
-            
-            // Populate the corresponding input with the illegal value
-            if (fieldStates[field]) {
+
+            if (enableIllegal) {
                 populateFieldWithIllegalValue(field);
+                showToast(`控制变量：仅 ${field} 使用非法值，其余字段保持合法`, 2000);
             } else {
                 populateFieldWithLegalValue(field);
             }
@@ -452,7 +457,11 @@ function updateFieldButtons() {
             const buttons = document.querySelectorAll('.field-btn');
             buttons.forEach(btn => {
                 const field = btn.dataset.field || btn.textContent;
-                btn.classList.toggle('illegal', fieldStates[field]);
+                const illegal = Boolean(fieldStates[field]) && !legalSendMode;
+                btn.classList.toggle('illegal', illegal);
+                btn.classList.toggle('selected', illegal);
+                btn.setAttribute('aria-pressed', String(illegal));
+                btn.title = illegal ? '当前唯一非法字段；再次点击恢复合法值' : '点击将此字段设为唯一非法字段';
             });
         }
 

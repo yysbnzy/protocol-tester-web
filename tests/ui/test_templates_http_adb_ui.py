@@ -99,6 +99,10 @@ def test_quick_template_buttons_show_packet_kind_without_extra_send_actions(page
     assert page.locator('[data-testid="quick-legal-send-btn"]').count() == 0
     assert page.locator('[data-testid="quick-illegal-send-btn"]').count() == 0
     page.wait_for_timeout(350)
+    assert page.evaluate("""() => quickTemplates
+        .filter(template => template.kind === 'abnormal')
+        .every(template => template.illegalFields.length === 1)
+    """)
 
     for template_id in ('HTTP_GET', 'TLS_ALERT'):
         button = page.locator(f'[data-testid="template-{template_id}"]')
@@ -132,7 +136,7 @@ def test_quick_template_buttons_show_packet_kind_without_extra_send_actions(page
 
 
 def test_dedicated_http_abnormal_template_loads_invalid_fields_without_sending(page, app_url):
-    """独立 HTTP 异常模板按钮可见、红色且装载后字段明确标红。"""
+    """HTTP 异常模板只启用一个非法字段，切换时红色按钮同步联动。"""
     _open_app(page, app_url)
     button = page.locator('[data-testid="template-HTTP_INVALID"]')
     assert button.is_visible()
@@ -152,10 +156,30 @@ def test_dedicated_http_abnormal_template_loads_invalid_fields_without_sending(p
     assert page.locator('#illegal-HTTP-start_line').input_value() == 'BROKEN REQUEST LINE'
     assert page.locator('#illegal-HTTP-method').input_value() == 'G@T'
     assert page.locator('#illegal-HTTP-version').input_value() == 'HTTP/9.9'
-    assert 'illegal' in (
-        page.locator('[data-testid="field-btn-HTTP-start_line"]').get_attribute('class') or ''
-    )
+    start_line = page.locator('[data-testid="field-btn-HTTP-start_line"]')
+    method = page.locator('[data-testid="field-btn-HTTP-method"]')
+    version = page.locator('[data-testid="field-btn-HTTP-version"]')
+    assert 'illegal' in (start_line.get_attribute('class') or '')
+    assert 'illegal' not in (method.get_attribute('class') or '')
+    assert 'illegal' not in (version.get_attribute('class') or '')
+    assert page.evaluate("Object.values(fieldStates).filter(Boolean).length") == 1
+    page.wait_for_timeout(350)
+    assert start_line.evaluate(
+        'element => getComputedStyle(element).backgroundColor'
+    ) == 'rgb(239, 68, 68)'
+    assert method.evaluate(
+        'element => getComputedStyle(element).backgroundColor'
+    ) == 'rgb(14, 165, 233)'
     assert not SEND_PATHS.intersection(requests)
+
+    # 改选 method 后，start_line 自动恢复合法，红色只跟随 method。
+    method.click()
+    assert page.evaluate('fieldStates["HTTP.start_line"]') is False
+    assert page.evaluate('fieldStates["HTTP.method"]') is True
+    assert page.evaluate('fieldStates["HTTP.version"]') is False
+    assert 'illegal' not in (start_line.get_attribute('class') or '')
+    assert 'illegal' in (method.get_attribute('class') or '')
+    assert page.evaluate("Object.values(fieldStates).filter(Boolean).length") == 1
 
     page.locator('#sendModeSelect').select_option('simulate')
     with page.expect_request(
@@ -163,10 +187,16 @@ def test_dedicated_http_abnormal_template_loads_invalid_fields_without_sending(p
     ) as build_request:
         page.locator('[data-testid="send-btn"]').click()
     body = build_request.value.post_data_json
-    assert set(body['illegal_fields_map']['HTTP']) == {
-        'HTTP.start_line', 'HTTP.method', 'HTTP.version'
-    }
-    assert body['illegal_values_map']['HTTP']['HTTP.start_line'] == 'BROKEN REQUEST LINE'
+    assert body['illegal_fields_map']['HTTP'] == ['HTTP.method']
+    assert body['illegal_values_map']['HTTP']['HTTP.method'] == 'G@T'
+    assert body['fields']['HTTP']['method'] == 'G@T'
+    assert body['fields']['HTTP']['version'] == 'HTTP/1.1'
+
+    # 取消唯一非法字段后，整个报文恢复合法，字段按钮恢复蓝色。
+    method.click()
+    assert page.evaluate('legalSendMode') is True
+    assert page.evaluate("Object.values(fieldStates).filter(Boolean).length") == 0
+    assert 'illegal' not in (method.get_attribute('class') or '')
 
 
 def test_dedicated_tls_abnormal_template_preserves_raw_invalid_record(page, app_url):
@@ -179,7 +209,7 @@ def test_dedicated_tls_abnormal_template_preserves_raw_invalid_record(page, app_
 
     page.evaluate("""() => {
         tcpConnId = 'tls-invalid-conn';
-        tcpConnectionInfo = {tls_enabled: true};
+        tcpConnectionInfo = {tls_enabled: false};
         tcpConnectionContext = getConnectionContextKey();
         updateQuickTemplateStates();
     }""")
@@ -191,8 +221,24 @@ def test_dedicated_tls_abnormal_template_preserves_raw_invalid_record(page, app_
     assert page.locator('#illegal-TLS-version').input_value() == '0xFFFF'
     assert page.locator('#illegal-TLS-length').input_value() == '0'
     assert page.evaluate('fieldStates["TLS.content_type"]') is True
-    assert page.evaluate('fieldStates["TLS.version"]') is True
+    assert page.evaluate('fieldStates["TLS.version"]') is False
+    assert page.evaluate('fieldStates["TLS.length"]') is False
+    assert page.evaluate("Object.values(fieldStates).filter(Boolean).length") == 1
+    assert 'illegal' in (
+        page.locator('[data-testid="field-btn-TLS-content_type"]').get_attribute('class') or ''
+    )
+
+    # 改测 Length 时，Content Type 与 Version 都恢复合法，只提交一个非法字段。
+    page.locator('[data-testid="field-btn-TLS-length"]').click()
+    assert page.evaluate('fieldStates["TLS.content_type"]') is False
+    assert page.evaluate('fieldStates["TLS.version"]') is False
     assert page.evaluate('fieldStates["TLS.length"]') is True
+    assert 'illegal' not in (
+        page.locator('[data-testid="field-btn-TLS-content_type"]').get_attribute('class') or ''
+    )
+    assert 'illegal' in (
+        page.locator('[data-testid="field-btn-TLS-length"]').get_attribute('class') or ''
+    )
 
     page.locator('#sendModeSelect').select_option('simulate')
     with page.expect_request(
@@ -201,12 +247,11 @@ def test_dedicated_tls_abnormal_template_preserves_raw_invalid_record(page, app_
         page.locator('[data-testid="send-btn"]').click()
     body = build_request.value.post_data_json
     assert body['protocols'] == ['IP', 'TCP', 'TLS']
-    assert set(body['illegal_fields_map']['TLS']) == {
-        'TLS.content_type', 'TLS.version', 'TLS.length'
-    }
-    assert body['illegal_values_map']['TLS']['TLS.content_type'].startswith('0xFF')
-    assert body['illegal_values_map']['TLS']['TLS.version'] == '0xFFFF'
-    assert body['illegal_values_map']['TLS']['TLS.length'] == '0'
+    assert body['illegal_fields_map']['TLS'] == ['TLS.length']
+    assert body['illegal_values_map']['TLS'] == {'TLS.length': '0'}
+    assert body['fields']['TLS']['content_type'].startswith('0x16')
+    assert body['fields']['TLS']['version'] == '0x0303'
+    assert body['fields']['TLS']['length'] == '0'
     assert body['fields']['TLS']['payload'] == '010203'
 
 

@@ -25,7 +25,7 @@ const quickTemplates = [
             'HTTP.method': 'GET', 'HTTP.uri': '/', 'HTTP.version': 'HTTP/1.1',
             'HTTP.content_length': 'auto', 'HTTP.transfer_encoding': '',
         },
-        illegalFields: ['HTTP.start_line', 'HTTP.method', 'HTTP.version'],
+        illegalFields: ['HTTP.start_line'],
         illegal: {
             'HTTP.start_line': 'BROKEN REQUEST LINE',
             'HTTP.method': 'G@T', 'HTTP.version': 'HTTP/9.9',
@@ -40,7 +40,7 @@ const quickTemplates = [
             'TLS.content_type': '0x16 (Handshake)', 'TLS.version': '0x0303',
             'TLS.length': 'auto',
         },
-        illegalFields: ['TLS.content_type', 'TLS.version', 'TLS.length'],
+        illegalFields: ['TLS.content_type'],
         illegal: {
             'TLS.content_type': '0xFF (INVALID)', 'TLS.version': '0xFFFF', 'TLS.length': '0',
         },
@@ -53,7 +53,7 @@ const quickTemplates = [
             'TCP.dstport': '443', 'TCP.flags': '0x18 (PSH+ACK)', 'TCP.options': '',
             'TLS.content_type': '0x16 (Handshake)', 'TLS.version': '0x0303',
         },
-        illegalFields: ['TLS.length'], illegal: { 'TLS.length': '0x0039' },
+        illegalFields: [], illegal: {},
         payload: TLS_HELLO_HEX,
     },
     {
@@ -63,7 +63,7 @@ const quickTemplates = [
             'TCP.dstport': '443', 'TCP.flags': '0x18 (PSH+ACK)', 'TCP.options': '',
             'TLS.content_type': '0x16 (Handshake)', 'TLS.version': '0x0303',
         },
-        illegalFields: ['TLS.length'], illegal: { 'TLS.length': '0x0039' },
+        illegalFields: [], illegal: {},
         payload: TLS_HELLO_HEX,
     },
     {
@@ -170,10 +170,11 @@ function loadQuickTemplate(templateId) {
 
     Object.entries(template.legal || {}).forEach(([field, value]) => setTemplateInput('legal', field, value));
     Object.entries(template.illegal || {}).forEach(([field, value]) => setTemplateInput('illegal', field, value));
-    (template.illegalFields || []).forEach(field => {
-        if (selectedFields.includes(field)) fieldStates[field] = true;
-    });
-    legalSendMode = !(template.illegalFields || []).length;
+    // 控制变量：每次组包最多启用一个非法字段，其他字段一律取合法值。
+    const activeIllegalField = (template.illegalFields || [])
+        .find(field => selectedFields.includes(field));
+    if (activeIllegalField) fieldStates[activeIllegalField] = true;
+    legalSendMode = !activeIllegalField;
     updateLegalSendBtn();
 
     document.querySelectorAll('.protocol-btn').forEach(button => {

@@ -422,7 +422,7 @@ class ADBListenerManager:
         return bool(interface and re.fullmatch(r'[A-Za-z0-9_.:-]{1,15}', interface))
 
     def list_network_interfaces(self, serial=None):
-        """只读列出目标机 wlan*/eth* 的 MAC 和全部 IPv4/前缀，不触发 root。"""
+        """只读列出目标机 wlan*/eth* 的 MAC 和全部 IPv4／IPv6／前缀。"""
         serial = serial or self.active_serial
         adb = shutil.which('adb')
         if not adb:
@@ -432,16 +432,26 @@ class ADBListenerManager:
 
         try:
             links = self._shell(adb, serial, 'ip -o link show', root=False)
-            addresses = self._shell(adb, serial, 'ip -4 -o addr show', root=False)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return {'success': False, 'interfaces': [], 'error': f'接口信息采集失败：{exc}'}
-
         if links.returncode != 0:
             return {
                 'success': False,
                 'interfaces': [],
                 'error': f'接口信息采集失败：{self._shell_output(links) or "ip link 执行失败"}',
             }
+
+        addresses = {}
+        collection_errors = []
+        for family, command in (
+            ('ipv4', 'ip -4 -o addr show'),
+            ('ipv6', 'ip -6 -o addr show'),
+        ):
+            try:
+                addresses[family] = self._shell(adb, serial, command, root=False)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                addresses[family] = None
+                collection_errors.append(f'IPv{family[-1]} 采集失败：{exc}')
 
         interfaces = {}
         current_name = None
@@ -455,7 +465,9 @@ class ADBListenerManager:
                 current_name = None
                 if name.startswith(('wlan', 'eth')) and self._valid_interface(name):
                     current_name = name
-                    interfaces[name] = {'name': name, 'mac': None, 'ipv4': []}
+                    interfaces[name] = {
+                        'name': name, 'mac': None, 'ipv4': [], 'ipv6': [],
+                    }
             if current_name and 'link/ether' in fields:
                 index = fields.index('link/ether')
                 if index + 1 < len(fields):
@@ -463,11 +475,18 @@ class ADBListenerManager:
                     if re.fullmatch(r'(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}', candidate):
                         interfaces[current_name]['mac'] = candidate.lower()
 
-        address_error = None
-        if addresses.returncode != 0:
-            address_error = self._shell_output(addresses) or 'ip -4 addr 执行失败'
-        else:
-            for line in addresses.stdout.splitlines():
+        for family, address_type, keyword in (
+            ('ipv4', ipaddress.IPv4Interface, 'inet'),
+            ('ipv6', ipaddress.IPv6Interface, 'inet6'),
+        ):
+            address_result = addresses[family]
+            if address_result is None:
+                continue
+            if address_result.returncode != 0:
+                detail = self._shell_output(address_result) or f'ip -{family[-1]} addr 执行失败'
+                collection_errors.append(f'IPv{family[-1]} 采集失败：{detail}')
+                continue
+            for line in address_result.stdout.splitlines():
                 fields = line.split()
                 if len(fields) < 4:
                     continue
@@ -475,23 +494,24 @@ class ADBListenerManager:
                 if name not in interfaces:
                     continue
                 for index, field in enumerate(fields):
-                    if field != 'inet' or index + 1 >= len(fields):
+                    if field != keyword or index + 1 >= len(fields):
                         continue
                     try:
-                        address = str(ipaddress.IPv4Interface(fields[index + 1]))
-                    except ipaddress.AddressValueError:
+                        address = str(address_type(fields[index + 1]))
+                    except ValueError:
                         continue
-                    if address not in interfaces[name]['ipv4']:
-                        interfaces[name]['ipv4'].append(address)
+                    if address not in interfaces[name][family]:
+                        interfaces[name][family].append(address)
 
         ordered = []
         for name in sorted(interfaces):
             item = interfaces[name]
             item['ipv4'].sort(key=lambda value: ipaddress.IPv4Interface(value))
+            item['ipv6'].sort(key=lambda value: ipaddress.IPv6Interface(value))
             ordered.append(item)
         result = {'success': True, 'interfaces': ordered}
-        if address_error:
-            result['error'] = f'IPv4 采集失败：{address_error}'
+        if collection_errors:
+            result['error'] = '；'.join(collection_errors)
         return result
 
     def _device_interfaces(self, adb, serial, target_ip, source_ip, use_root):

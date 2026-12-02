@@ -97,12 +97,14 @@
 .adb-interface-list {
     min-height: 48px;
     overflow-y: auto;
+    overflow-x: hidden;
     overscroll-behavior: contain;
     border-top: 1px solid var(--border-color);
     scrollbar-width: thin;
 }
 
 .adb-interface-row {
+    min-width: 0;
     padding: 7px 2px;
     border-bottom: 1px solid var(--border-color);
     font: 11px/1.5 Consolas, 'Microsoft YaHei', monospace;
@@ -122,8 +124,48 @@
 }
 
 .adb-interface-address {
-    padding-left: 8px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 6px;
+    min-width: 0;
+    padding: 2px 0 2px 8px;
     color: var(--text-secondary);
+}
+
+.adb-interface-address-text {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+
+.adb-interface-copy {
+    min-width: 44px;
+    min-height: 30px;
+    padding: 3px 8px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background: var(--bg-card);
+    color: var(--protocol-doip);
+    font: 11px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+    cursor: pointer;
+}
+
+.adb-interface-copy:hover,
+.adb-interface-copy:focus-visible {
+    border-color: var(--protocol-doip);
+    background: var(--bg-secondary);
+    outline: 2px solid var(--protocol-doip);
+    outline-offset: 1px;
+}
+
+.adb-copy-fallback {
+    position: fixed;
+    top: 0;
+    left: -9999px;
+    opacity: 0;
+    pointer-events: none;
 }
 
 .adb-interface-empty,
@@ -551,6 +593,10 @@
 }
 
 @media (max-width: 600px) {
+    .adb-interface-copy {
+        min-height: 44px;
+    }
+
     .adb-modal-header,
     .adb-modal-body,
     .adb-modal-actions {
@@ -609,6 +655,7 @@
 
 @media (prefers-reduced-motion: reduce) {
     .adb-connection-btn,
+    .adb-interface-copy,
     .adb-method-tab,
     .adb-connection-modal .input,
     .adb-modal-actions .action-btn {

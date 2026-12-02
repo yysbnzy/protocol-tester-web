@@ -429,7 +429,7 @@ test.describe('Protocol Tester Web UI', () => {
       renderAdbInterfaces(items);
       syncAdbPanelHeight();
     }, interfaces);
-    await expect(page.locator('[data-interface="eth0.10"] .adb-interface-address')).toHaveText([
+    await expect(page.locator('[data-interface="eth0.10"] .adb-interface-address-text')).toHaveText([
       'IPv4 192.168.30.20/24', 'IPv4 192.168.30.21/24',
     ]);
     await expect(page.locator('[data-interface="wlan0"]')).toContainText('IPv4 —');
@@ -447,5 +447,59 @@ test.describe('Protocol Tester Web UI', () => {
     expect(dimensions.overflowY).toBe('auto');
     expect(dimensions.scrollHeight).toBeGreaterThan(dimensions.clientHeight);
     expect(Math.abs(dimensions.adbHeight - dimensions.sendHeight)).toBeLessThanOrEqual(1);
+  });
+
+  test('ADB IPv6 addresses wrap and copy without narrow-screen overflow', async ({ page }) => {
+    const address = '240e:123:456:789a:1234:5678:9abc:def0/64';
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(value => {
+      window.copiedAdbAddress = '';
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async text => { window.copiedAdbAddress = text; },
+        },
+      });
+      renderAdbInterfaces([{
+        name: 'wlan0',
+        mac: 'aa:bb:cc:dd:ee:ff',
+        ipv4: ['10.187.233.167/24'],
+        ipv6: [value, 'fe80::a8bb:ccff:fedd:eeff/64'],
+      }]);
+    }, address);
+
+    const row = page.locator('[data-interface="wlan0"]');
+    const firstAddress = row.locator('.adb-interface-address-text').first();
+    const copyButton = row.locator('.adb-interface-copy').first();
+    await expect(firstAddress).toHaveText(`IPv4 10.187.233.167/24`);
+    await expect(row.locator('.adb-interface-address-text').nth(1)).toHaveText(`IPv6 ${address}`);
+    await expect(copyButton).toHaveText('复制');
+
+    const beforeCopy = await row.evaluate(element => {
+      const text = element.querySelectorAll('.adb-interface-address-text')[1];
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      const list = document.getElementById('adbInterfaceList');
+      const button = element.querySelector('.adb-interface-copy');
+      return {
+        addressLines: range.getClientRects().length,
+        rowWidth: element.clientWidth,
+        rowScrollWidth: element.scrollWidth,
+        listWidth: list.clientWidth,
+        listScrollWidth: list.scrollWidth,
+        copyHeight: button.getBoundingClientRect().height,
+        whiteSpace: getComputedStyle(text).whiteSpace,
+      };
+    });
+    expect(beforeCopy.addressLines).toBeGreaterThan(1);
+    expect(beforeCopy.rowScrollWidth).toBeLessThanOrEqual(beforeCopy.rowWidth);
+    expect(beforeCopy.listScrollWidth).toBeLessThanOrEqual(beforeCopy.listWidth);
+    expect(beforeCopy.copyHeight).toBeGreaterThanOrEqual(44);
+    expect(beforeCopy.whiteSpace).toBe('normal');
+
+    await row.locator('.adb-interface-copy').nth(1).click();
+    await expect(row.locator('.adb-interface-copy').nth(1)).toHaveText('已复制');
+    expect(await page.evaluate(() => window.copiedAdbAddress)).toBe(address);
+    await expect(row.locator('.adb-interface-copy').nth(1)).toHaveText('复制', { timeout: 3000 });
   });
 });

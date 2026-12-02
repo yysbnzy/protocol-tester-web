@@ -580,7 +580,7 @@ def test_adb_interfaces_multiple_addresses_internal_scroll_and_equal_height(page
     page.evaluate('syncAdbPanelHeight()')
 
     subinterface = page.locator('[data-interface="eth0.10"]')
-    assert subinterface.locator('.adb-interface-address').all_inner_texts() == [
+    assert subinterface.locator('.adb-interface-address-text').all_inner_texts() == [
         'IPv4 192.168.30.20/24', 'IPv4 192.168.30.21/24'
     ]
     assert 'MAC 02:00:00:00:00:21' in subinterface.inner_text()

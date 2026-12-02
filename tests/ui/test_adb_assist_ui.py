@@ -69,6 +69,7 @@ def test_pairable_device_automatically_fills_pair_and_connect_ports(page, app_ur
 
 def test_success_closes_result_and_connection_dialogs_after_two_seconds(page, app_url):
     _open_adb(page, app_url)
+    page.locator('[data-testid="target-port"]').fill('9443')
     page.route('**/api/adb/connect', lambda route: _json(route, {
         'success': True,
         'stage': 'ready',
@@ -80,7 +81,7 @@ def test_success_closes_result_and_connection_dialogs_after_two_seconds(page, ap
     with page.expect_request('**/api/adb/connect') as request_info:
         page.locator('[data-testid="adb-connect-submit"]').click()
     assert request_info.value.post_data_json['method'] == 'wired'
-    assert request_info.value.post_data_json['target_port'] == 8080
+    assert request_info.value.post_data_json['target_port'] == 9443
     page.locator('#adbResultModal').wait_for(state='visible')
     assert page.locator('#adbDialogState').inner_text() == '连接成功'
     assert page.locator('#adbResultHint').inner_text() == '2 秒后自动关闭'

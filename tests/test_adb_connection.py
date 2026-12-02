@@ -4,6 +4,8 @@
 import subprocess
 from unittest.mock import patch
 
+import pytest
+
 from app import app, init_app, limiter
 from backend.core.adb_listener import ADBListenerManager
 
@@ -190,7 +192,7 @@ def test_plain_su_receives_commands_through_stdin_and_is_reused():
     assert any('无参数 su 提权成功' in event for event in result['events'])
 
 
-def test_list_network_interfaces_includes_subinterfaces_multiple_ipv4_and_mac_only():
+def test_list_network_interfaces_includes_subinterfaces_ipv4_ipv6_and_mac():
     manager = ADBListenerManager()
     link_output = """1: lo: <LOOPBACK> mtu 65536
     link/loopback 00:00:00:00:00:00
@@ -209,15 +211,22 @@ def test_list_network_interfaces_includes_subinterfaces_multiple_ipv4_and_mac_on
 3    eth0.10 inet 192.168.30.20/24 scope global eth0.10
 4    wlan0   inet 172.23.200.194/21 scope global wlan0
 4    wlan0   inet 10.0.0.2/8 scope global wlan0:secondary
-4    wlan0   inet6 fe80::1/64 scope link
+"""
+    ipv6_output = """2    eth0    inet6 fe80::20/64 scope link
+3    eth0.10 inet6 2001:db8:30::20/64 scope global
+4    wlan0   inet6 240e:123:456:789a:1234:5678:9abc:def0/64 scope global dynamic
+4    wlan0   inet6 fe80::a8bb:ccff:fedd:eeff/64 scope link
+1    lo      inet6 ::1/128 scope host
 """
 
     def shell(_adb, serial, command, root=False):
         assert serial == 'DEVICE1'
         assert root is False
-        return _completed(stdout=(
-            link_output if 'link show' in command else address_output
-        ))
+        if 'link show' in command:
+            return _completed(stdout=link_output)
+        if command.startswith('ip -6 '):
+            return _completed(stdout=ipv6_output)
+        return _completed(stdout=address_output)
 
     with patch('backend.core.adb_listener.shutil.which', return_value='/usr/bin/adb'), \
          patch.object(manager, '_shell', side_effect=shell) as shell_mock:
@@ -231,12 +240,17 @@ def test_list_network_interfaces_includes_subinterfaces_multiple_ipv4_and_mac_on
     assert result['interfaces'][1] == {
         'name': 'eth0.10', 'mac': '02:00:00:00:00:21',
         'ipv4': ['192.168.30.20/24'],
+        'ipv6': ['2001:db8:30::20/64'],
     }
     assert result['interfaces'][2]['ipv4'] == [
         '10.0.0.2/8', '172.23.200.194/21'
     ]
+    assert result['interfaces'][2]['ipv6'] == [
+        '240e:123:456:789a:1234:5678:9abc:def0/64',
+        'fe80::a8bb:ccff:fedd:eeff/64',
+    ]
     assert result['interfaces'][3] == {
-        'name': 'wlan1', 'mac': '11:22:33:44:55:66', 'ipv4': []
+        'name': 'wlan1', 'mac': '11:22:33:44:55:66', 'ipv4': [], 'ipv6': [],
     }
     assert all(call.kwargs['root'] is False for call in shell_mock.call_args_list)
 
@@ -247,12 +261,13 @@ def test_list_network_interfaces_returns_mac_when_ipv4_collection_fails():
          patch.object(manager, '_shell', side_effect=[
              _completed(stdout='2: eth0: <UP>\n    link/ether aa:bb:cc:dd:ee:ff'),
              _completed(returncode=1, stderr='ip addr denied'),
+             _completed(stdout=''),
          ]):
         result = manager.list_network_interfaces('DEVICE1')
 
     assert result['success'] is True
     assert result['interfaces'] == [{
-        'name': 'eth0', 'mac': 'aa:bb:cc:dd:ee:ff', 'ipv4': []
+        'name': 'eth0', 'mac': 'aa:bb:cc:dd:ee:ff', 'ipv4': [], 'ipv6': [],
     }]
     assert result['error'] == 'IPv4 采集失败：ip addr denied'
 
@@ -302,3 +317,60 @@ def test_interface_collection_failure_does_not_block_adb_connect_or_listener():
     assert body['interface_error'] == 'ip not found'
     assert any('不影响 ADB 连接和握手' in event for event in body['events'])
     listener.assert_called_once()
+
+
+@pytest.mark.parametrize('target_port', [443, 8443])
+def test_non_default_listener_port_is_used_for_start_status_and_paths(target_port):
+    manager = ADBListenerManager()
+    commands = []
+
+    def shell(_adb, _serial, command, **kwargs):
+        commands.append(command)
+        if command.startswith('if command -v ss'):
+            return _completed(returncode=1)
+        if 'nc -l -p ' in command:
+            return _completed(stdout='7654\n')
+        if command.startswith('if ! kill -0 7654'):
+            return _completed(returncode=0)
+        raise AssertionError(f'未预期的设备命令：{command}')
+
+    with patch('backend.core.adb_listener.shutil.which', return_value='/usr/bin/adb'), \
+         patch.object(manager, '_acquire_root', return_value=(True, None)), \
+         patch.object(manager, '_shell', side_effect=shell), \
+         patch('backend.core.adb_listener.time.sleep'):
+        result = manager.ensure_listener(
+            '10.187.233.167', target_port,
+            serial='10.187.233.167:5555', connection_type='wireless',
+        )
+
+    assert result['success'] is True
+    assert result['created'] is True
+    assert result['target_port'] == target_port
+    assert result['status']['listener_port'] == target_port
+    start_command = next(command for command in commands if 'nc -l -p ' in command)
+    assert f'nc -l -p {target_port} ' in start_command
+    assert f'protocol-tester-{target_port}.fifo' in start_command
+    assert f'protocol-tester-{target_port}.log' in start_command
+    assert result['events'][-1] == (
+        f'临时 TCP 监听已就绪：10.187.233.167:{target_port}，PID=7654'
+    )
+
+
+def test_ipv6_collection_failure_preserves_ipv4_and_interface_status():
+    manager = ADBListenerManager()
+    with patch('backend.core.adb_listener.shutil.which', return_value='/usr/bin/adb'), \
+         patch.object(manager, '_shell', side_effect=[
+             _completed(stdout='2: eth0: <UP>\n    link/ether aa:bb:cc:dd:ee:ff'),
+             _completed(stdout='2 eth0 inet 192.168.2.20/24 scope global eth0'),
+             _completed(returncode=1, stderr='IPv6 disabled'),
+         ]):
+        result = manager.list_network_interfaces('DEVICE1')
+
+    assert result['success'] is True
+    assert result['interfaces'] == [{
+        'name': 'eth0',
+        'mac': 'aa:bb:cc:dd:ee:ff',
+        'ipv4': ['192.168.2.20/24'],
+        'ipv6': [],
+    }]
+    assert result['error'] == 'IPv6 采集失败：IPv6 disabled'

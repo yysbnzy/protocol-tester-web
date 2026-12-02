@@ -29,6 +29,41 @@ function clearAdbInterfaces(message = 'ADB 连接后显示 wlan*／eth* 接口')
     list.appendChild(empty);
 }
 
+async function copyAdbInterfaceAddress(address, button) {
+    clearTimeout(button._copyResetTimer);
+    let copied = false;
+    try {
+        if (navigator.clipboard?.writeText) {
+            try {
+                await navigator.clipboard.writeText(address);
+                copied = true;
+            } catch (_) {
+                // 非安全上下文或权限拒绝时继续使用页面内复制兜底。
+            }
+        }
+        if (!copied) {
+            const textarea = document.createElement('textarea');
+            textarea.value = address;
+            textarea.setAttribute('readonly', '');
+            textarea.className = 'adb-copy-fallback';
+            document.body.appendChild(textarea);
+            textarea.select();
+            copied = document.execCommand('copy');
+            textarea.remove();
+            if (!copied) throw new Error('浏览器未允许剪贴板访问');
+        }
+        button.textContent = '已复制';
+        if (typeof showToast === 'function') showToast(`已复制地址：${address}`, 1800);
+    } catch (error) {
+        button.textContent = '复制失败';
+        if (typeof showToast === 'function') showToast(`地址复制失败：${error.message}`, 2500);
+    } finally {
+        button._copyResetTimer = setTimeout(() => {
+            button.textContent = '复制';
+        }, 1600);
+    }
+}
+
 function renderAdbInterfaces(interfaces = [], error = '') {
     const list = document.getElementById('adbInterfaceList');
     if (!list) return;
@@ -54,15 +89,38 @@ function renderAdbInterfaces(interfaces = [], error = '') {
         mac.className = 'adb-interface-mac';
         mac.textContent = `MAC ${item.mac || '—'}`;
         row.append(name, mac);
-        const addresses = item.ipv4 && item.ipv4.length ? item.ipv4 : ['—'];
-        addresses.forEach(address => {
+
+        const addresses = [
+            ...(item.ipv4 || []).map(address => ({ family: 'IPv4', address })),
+            ...(item.ipv6 || []).map(address => ({ family: 'IPv6', address })),
+        ];
+        if (!addresses.length) addresses.push({ family: 'IPv4', address: '—' });
+        addresses.forEach(({ family, address }) => {
             const line = document.createElement('div');
-            line.className = 'adb-interface-address';
-            line.textContent = `IPv4 ${address}`;
+            line.className = `adb-interface-address adb-interface-${family.toLowerCase()}`;
+            const text = document.createElement('span');
+            text.className = 'adb-interface-address-text';
+            text.textContent = `${family} ${address}`;
+            line.appendChild(text);
+            if (address !== '—') {
+                const copyButton = document.createElement('button');
+                copyButton.type = 'button';
+                copyButton.className = 'adb-interface-copy';
+                copyButton.textContent = '复制';
+                copyButton.dataset.copyAddress = address;
+                copyButton.setAttribute(
+                    'aria-label', `复制 ${item.name} 的 ${family} 地址 ${address}`
+                );
+                copyButton.addEventListener('click', () => {
+                    copyAdbInterfaceAddress(address, copyButton);
+                });
+                line.appendChild(copyButton);
+            }
             row.appendChild(line);
         });
         list.appendChild(row);
     });
+    requestAnimationFrame(syncAdbPanelHeight);
 }
 
 function syncAdbPanelHeight() {

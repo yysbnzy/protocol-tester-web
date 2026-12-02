@@ -722,12 +722,12 @@
                 const result = await response.json();
                 (result.preparation || []).forEach(message => addLog(`[ADB监听] ${message}`));
                 if (result.adb_status) updateAdbStatus(result.adb_status);
+                if (result.source_ip) {
+                    addLog(`[TCP握手] 源地址: ${result.source_ip}，网卡: ${result.interface || nic || '系统默认'}`);
+                }
                 if (result.success) {
                     activateConnection(result);
                     addLog(`[TCP握手] ✓ 成功 - 连接ID: ${result.conn_id}, 状态: ${result.state}`);
-                    if (result.source_ip) {
-                        addLog(`[TCP握手] 源地址: ${result.source_ip}，网卡: ${nic}`);
-                    }
                     if (result.message) {
                         addLog(`[TCP握手] ${result.message}`);
                     }

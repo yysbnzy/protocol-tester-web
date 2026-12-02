@@ -139,6 +139,70 @@ class ADBListenerManager:
             "else exit 127; fi"
         )
 
+    @classmethod
+    def _owned_listen_check_command(cls, port, pid):
+        """工具创建的监听必须同时满足进程存活和端口 LISTEN。"""
+        return (
+            f'if ! kill -0 {pid} 2>/dev/null; then exit 20; fi; '
+            f'{cls._listen_check_command(port)}'
+        )
+
+    def inspect_listener(self, listener_info, target_ip=None):
+        """只读复核监听，供连接失败后在清理资源前记录真实状态。"""
+        adb = shutil.which('adb')
+        serial = (listener_info or {}).get('serial')
+        port = (listener_info or {}).get('target_port')
+        if not adb or not serial or not port:
+            return {'success': False, 'error': 'ADB 或监听参数不可用'}
+
+        created = bool(listener_info.get('created'))
+        pid = listener_info.get('listener_pid') if created else None
+        use_root = listener_info.get('use_root', True)
+        commands = []
+        if pid:
+            commands.append(
+                f"if kill -0 {pid} 2>/dev/null; then "
+                "echo PROTOCOL_TESTER_PROCESS=alive; "
+                "else echo PROTOCOL_TESTER_PROCESS=exited; fi"
+            )
+        commands.append(
+            f"if ( {self._listen_check_command(port)} ); then "
+            "echo PROTOCOL_TESTER_LISTEN=yes; "
+            "else echo PROTOCOL_TESTER_LISTEN=no; fi"
+        )
+        try:
+            result = self._shell(adb, serial, '; '.join(commands), root=use_root)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {'success': False, 'error': str(exc)}
+
+        process_alive = None
+        if pid:
+            if 'PROTOCOL_TESTER_PROCESS=alive' in result.stdout:
+                process_alive = True
+            elif 'PROTOCOL_TESTER_PROCESS=exited' in result.stdout:
+                process_alive = False
+        listening = None
+        if 'PROTOCOL_TESTER_LISTEN=yes' in result.stdout:
+            listening = True
+        elif 'PROTOCOL_TESTER_LISTEN=no' in result.stdout:
+            listening = False
+        ready = (
+            result.returncode == 0 and listening is True
+            and (not pid or process_alive is True)
+        )
+        response = {
+            'success': result.returncode == 0
+            and listening is not None and (not pid or process_alive is not None),
+            'ready': ready,
+            'process_alive': process_alive,
+            'listening': listening,
+            'target': f'{target_ip}:{port}' if target_ip else str(port),
+            'listener_pid': pid,
+        }
+        if not response['success']:
+            response['error'] = self._shell_output(result) or '未返回监听状态'
+        return response
+
     @staticmethod
     def _split_serial(serial):
         match = re.fullmatch(r'(.+):(\d+)', serial or '')
@@ -618,6 +682,15 @@ class ADBListenerManager:
                 and owned.get('target_port') == target_port
             )
             if owns_current_listener:
+                owned_ready = self._shell(
+                    adb, serial,
+                    self._owned_listen_check_command(
+                        target_port, owned['listener_pid']
+                    ),
+                    root=owned.get('use_root', use_root),
+                )
+                owns_current_listener = owned_ready.returncode == 0
+            if owns_current_listener:
                 events.append(
                     f'复用本工具创建的 TCP 监听：{target_ip}:{target_port}，'
                     f'PID={owned["listener_pid"]}'
@@ -678,10 +751,13 @@ class ADBListenerManager:
             return self._result(False, events, skipped=False, serial=serial, status=self._status())
 
         listener_pid = int(pid_match.group(1))
+        owned_check_command = self._owned_listen_check_command(
+            target_port, listener_pid
+        )
         confirmed = None
         for attempt in range(4):
             time.sleep(0.5 if attempt == 0 else 0.25)
-            confirmed = self._shell(adb, serial, check_command, root=use_root)
+            confirmed = self._shell(adb, serial, owned_check_command, root=use_root)
             if confirmed.returncode == 0:
                 break
         if confirmed is None or confirmed.returncode != 0:
@@ -694,7 +770,16 @@ class ADBListenerManager:
                 adb, serial, f'tail -n 5 {log_path} 2>/dev/null', root=use_root
             )
             detail = f'{detail_result.stdout}\n{detail_result.stderr}'.strip()
-            message = f'临时进程 {listener_pid} 已启动，但端口 {target_port} 未进入 LISTEN'
+            if confirmed.returncode == 20:
+                message = (
+                    f'临时进程 {listener_pid} 已退出，'
+                    f'端口 {target_port} 未由该进程保持 LISTEN'
+                )
+            else:
+                message = (
+                    f'临时进程 {listener_pid} 已启动，'
+                    f'但端口 {target_port} 未进入 LISTEN'
+                )
             if detail:
                 message += f'；目标机日志：{detail}'
             events.append(message)
@@ -736,9 +821,14 @@ class ADBListenerManager:
             return None
 
         use_root = bool(info.get('use_root', serial in self._root_methods))
+        check_command = self._listen_check_command(target_port)
+        if info.get('created') and info.get('listener_pid'):
+            check_command = self._owned_listen_check_command(
+                target_port, info['listener_pid']
+            )
         try:
             listening = self._shell(
-                adb, serial, self._listen_check_command(target_port), root=use_root
+                adb, serial, check_command, root=use_root
             )
         except (OSError, subprocess.TimeoutExpired):
             return None

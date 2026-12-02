@@ -167,3 +167,34 @@ def test_pair_fields_align_and_dialog_fits_narrow_viewport(page, app_url):
     assert metrics['right'] <= metrics['viewport']
     assert metrics['scrollWidth'] == metrics['clientWidth']
     assert page.locator('[data-testid="adb-connect-submit"]').is_visible()
+
+
+def test_host_unreachable_log_shows_source_and_android_probe(page, app_url):
+    _open_adb(page, app_url)
+    page.route('**/api/tcp/handshake', lambda route: _json(route, {
+        'success': False,
+        'conn_id': None,
+        'state': 'HOST_UNREACHABLE',
+        'message': (
+            '连接失败: 主机不可达（WinError 10065）。这不是对端拒绝连接；'
+            '请检查热点/AP 客户端隔离及路由'
+        ),
+        'source_ip': '10.187.233.154',
+        'interface': '笔记本无线网卡',
+        'error_code': 10065,
+        'preparation': [
+            '临时 TCP 监听已就绪：10.187.233.167:443，PID=29359',
+            '握手失败后复核：10.187.233.167:443 仍处于 LISTEN，PID=29359 仍存活',
+        ],
+        'adb_status': CONNECTED_STATUS,
+    }))
+
+    page.locator('[data-testid="target-ip"]').fill('10.187.233.167')
+    page.locator('[data-testid="target-port"]').fill('443')
+    page.evaluate('oneClickHandshake()')
+
+    log = page.locator('[data-testid="log-output"]').input_value()
+    assert '主机不可达（WinError 10065）' in log
+    assert '源地址: 10.187.233.154，网卡: 笔记本无线网卡' in log
+    assert '仍处于 LISTEN，PID=29359 仍存活' in log
+    assert log.index('仍处于 LISTEN') < log.index('✗ 失败')

@@ -246,3 +246,50 @@ def test_interface_ipv4_prefers_address_covering_target_network():
         )
 
     assert source_ip == '172.23.204.178'
+
+
+def test_winerror_10065_is_host_unreachable_and_returns_selected_source():
+    manager = TCPConnectionManager()
+    sock = Mock()
+    failure = OSError('套接字操作尝试一个无法连接的主机')
+    failure.winerror = 10065
+    sock.connect.side_effect = failure
+    interface_address = SimpleNamespace(
+        family=socket.AF_INET,
+        address='10.187.233.154',
+        netmask='255.255.255.0',
+    )
+    with patch('backend.core.tcp_manager.socket.socket', return_value=sock), \
+         patch('psutil.net_if_addrs', return_value={'笔记本无线网卡': [interface_address]}):
+        result = manager.one_click_handshake(
+            '10.187.233.167', 443, mode='socket', interface='笔记本无线网卡'
+        )
+
+    assert result['success'] is False
+    assert result['state'] == 'HOST_UNREACHABLE'
+    assert result['error_code'] == 10065
+    assert result['source_ip'] == '10.187.233.154'
+    assert result['interface'] == '笔记本无线网卡'
+    assert '主机不可达（WinError 10065）' in result['message']
+    assert '这不是对端拒绝连接' in result['message']
+    assert '热点/AP 客户端隔离' in result['message']
+    sock.bind.assert_called_once_with(('10.187.233.154', 0))
+    sock.close.assert_called_once()
+
+
+def test_handshake_reuses_source_ip_selected_for_adb_firewall():
+    manager = TCPConnectionManager()
+    sock = Mock()
+    with patch('backend.core.tcp_manager.socket.socket', return_value=sock), \
+         patch.object(manager, '_interface_ipv4') as select_source, \
+         patch('backend.core.tcp_manager.threading.Thread'):
+        result = manager.one_click_handshake(
+            '10.187.233.167', 443,
+            mode='socket', interface='笔记本无线网卡',
+            source_ip='10.187.233.154',
+        )
+
+    assert result['success'] is True
+    select_source.assert_not_called()
+    sock.bind.assert_called_once_with(('10.187.233.154', 0))
+    assert result['source_ip'] == '10.187.233.154'

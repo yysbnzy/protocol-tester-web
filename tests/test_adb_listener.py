@@ -106,7 +106,7 @@ def test_existing_manual_listener_proceeds_to_handshake_without_cleanup():
     assert '跳过临时服务' in body['preparation'][-1]
     manager.one_click_handshake.assert_called_once_with(
         '172.23.200.194', 80, 'socket',
-        interface=None, use_tls=False, verify_tls=False,
+        interface=None, use_tls=False, verify_tls=False, source_ip=None,
     )
     cleanup.assert_not_called()
 
@@ -298,6 +298,7 @@ def test_repeated_ensure_preserves_owned_listener_identity():
         _completed(stdout='already running as root'),
         _completed(),
         _completed(stdout='uid=0(root) gid=0(root)'),
+        _completed(returncode=0),
         _completed(returncode=0),
     ]
     with patch('backend.core.adb_listener.shutil.which', return_value='/usr/bin/adb'), \
@@ -503,6 +504,10 @@ def test_failed_handshake_cleans_firewall_but_not_manual_listener():
     prepare.assert_called_once_with(
         '172.23.200.194', 80, source_ip='172.23.205.20'
     )
+    manager.one_click_handshake.assert_called_once_with(
+        '172.23.200.194', 80, 'socket', interface='笔记本无线网卡',
+        use_tls=False, verify_tls=False, source_ip='172.23.205.20',
+    )
     cleanup.assert_called_once_with(listener_info)
 
 
@@ -582,7 +587,8 @@ def test_handshake_reuses_ready_listener_without_root_or_nc_restart():
     assert result['listener_pid'] == 16234
     acquire_root.assert_not_called()
     shell.assert_called_once()
-    assert shell.call_args.args[2].startswith('if command -v ss')
+    assert shell.call_args.args[2].startswith('if ! kill -0 16234')
+    assert 'ss -tln' in shell.call_args.args[2]
     assert '跳过重复 adb root 和监听启动' in result['events'][0]
 
 
@@ -673,3 +679,124 @@ def test_unwritable_log_directory_fails_before_starting_nc():
     assert 'log directory unavailable: /data/local/tmp' in result['events'][-1]
     start_command = run.call_args_list[-1].args[0][-1]
     assert 'exit 126' in start_command
+
+
+def test_nc_process_exit_is_not_reported_as_ready():
+    manager = ADBListenerManager()
+    responses = [
+        _completed(stdout='already connected to 10.219.115.83:5555'),
+        _completed(stdout='already running as root'),
+        _completed(),
+        _completed(stdout='uid=0(root) gid=0(root)'),
+        _completed(returncode=1),
+        _completed(stdout='4321\n'),
+        *[_completed(returncode=20) for _ in range(4)],
+        _completed(),
+        _completed(stderr='nc: bind: Address already in use'),
+    ]
+    with patch('backend.core.adb_listener.shutil.which', return_value='/usr/bin/adb'), \
+         patch('backend.core.adb_listener.subprocess.run', side_effect=responses) as run, \
+         patch('backend.core.adb_listener.time.sleep'):
+        result = manager.ensure_listener('10.219.115.83', 443)
+
+    assert result['success'] is False
+    assert result['created'] is False
+    assert '临时进程 4321 已退出' in result['events'][-1]
+    assert 'Address already in use' in result['events'][-1]
+    owned_check = run.call_args_list[6].args[0][-1]
+    assert owned_check.startswith('if ! kill -0 4321')
+    assert 'ss -tln' in owned_check
+
+
+def test_listener_inspection_distinguishes_live_listener_from_exited_process():
+    manager = ADBListenerManager()
+    info = {
+        'created': True,
+        'listener_pid': 29359,
+        'serial': '10.187.233.167:5555',
+        'target_port': 443,
+        'use_root': True,
+    }
+    with patch('backend.core.adb_listener.shutil.which', return_value='/usr/bin/adb'), \
+         patch.object(manager, '_shell', return_value=_completed(stdout=(
+             'PROTOCOL_TESTER_PROCESS=alive\nPROTOCOL_TESTER_LISTEN=yes\n'
+         ))) as shell:
+        probe = manager.inspect_listener(info, target_ip='10.187.233.167')
+
+    assert probe['success'] is True
+    assert probe['ready'] is True
+    assert probe['process_alive'] is True
+    assert probe['listening'] is True
+    assert probe['target'] == '10.187.233.167:443'
+    assert 'kill -0 29359' in shell.call_args.args[2]
+
+    with patch('backend.core.adb_listener.shutil.which', return_value='/usr/bin/adb'), \
+         patch.object(manager, '_shell', return_value=_completed(stdout=(
+             'PROTOCOL_TESTER_PROCESS=exited\nPROTOCOL_TESTER_LISTEN=no\n'
+         ))):
+        failed_probe = manager.inspect_listener(info, target_ip='10.187.233.167')
+
+    assert failed_probe['success'] is True
+    assert failed_probe['ready'] is False
+    assert failed_probe['process_alive'] is False
+    assert failed_probe['listening'] is False
+
+
+def test_host_unreachable_probes_android_before_owned_resource_cleanup():
+    app.config['TESTING'] = True
+    limiter.enabled = False
+    listener_info = {
+        'success': True,
+        'created': True,
+        'listener_pid': 29359,
+        'serial': '10.187.233.167:5555',
+        'target_port': 443,
+        'firewall_rules': [{'chain': 'INPUT', 'spec': 'owned rule'}],
+        'events': ['临时 TCP 监听已就绪：10.187.233.167:443，PID=29359'],
+    }
+    calls = []
+
+    def inspect(_info, target_ip=None):
+        calls.append('inspect')
+        assert target_ip == '10.187.233.167'
+        return {
+            'success': True,
+            'ready': True,
+            'process_alive': True,
+            'listening': True,
+            'target': '10.187.233.167:443',
+            'listener_pid': 29359,
+        }
+
+    def cleanup(_info):
+        calls.append('cleanup')
+        return True
+
+    with app.test_client() as client, \
+         patch('routes.tcp_routes.adb_listener.prepare_for_handshake',
+               return_value=listener_info), \
+         patch('routes.tcp_routes.adb_listener.inspect_listener', side_effect=inspect), \
+         patch('routes.tcp_routes.adb_listener.cleanup_listener', side_effect=cleanup), \
+         patch('routes.tcp_routes.adb_listener._status', return_value={}), \
+         patch('routes.tcp_routes.tcp_manager') as manager:
+        manager.one_click_handshake.return_value = {
+            'success': False,
+            'conn_id': None,
+            'message': '连接失败: 主机不可达（WinError 10065）',
+            'state': 'HOST_UNREACHABLE',
+            'source_ip': '10.187.233.154',
+            'interface': '笔记本无线网卡',
+            'error_code': 10065,
+        }
+        response = client.post('/api/tcp/handshake', json={
+            'target_ip': '10.187.233.167',
+            'target_port': 443,
+            'mode': 'socket',
+        })
+
+    body = response.get_json()
+    assert body['success'] is False
+    assert body['state'] == 'HOST_UNREACHABLE'
+    assert body['source_ip'] == '10.187.233.154'
+    assert '仍处于 LISTEN，PID=29359 仍存活' in body['preparation'][-1]
+    assert calls == ['inspect', 'cleanup']

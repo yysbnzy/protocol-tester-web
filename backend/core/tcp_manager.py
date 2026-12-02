@@ -4,6 +4,7 @@ TCP 连接管理器
 管理 TCP 连接的状态，支持一键握手和畸形包攻击
 """
 
+import errno
 import ipaddress
 import socket
 import ssl
@@ -87,7 +88,8 @@ class TCPConnectionManager:
             self.log(f"[TCP] 临时 ADB 监听清理异常: {exc}")
     
     def one_click_handshake(self, target_ip, target_port, mode='socket', timeout=10,
-                            interface=None, use_tls=False, verify_tls=False):
+                            interface=None, use_tls=False, verify_tls=False,
+                            source_ip=None):
         """
         一键完成 TCP 三次握手
         
@@ -99,6 +101,7 @@ class TCPConnectionManager:
             interface: 网卡接口（Socket 绑定其 IPv4；raw/npcap 用于发包）
             use_tls: Socket 模式下在 TCP 连接后执行真实 TLS 握手
             verify_tls: 是否校验服务端证书；台架自签名场景默认不校验
+            source_ip: 路由已完成防火墙准备时传入同一源 IPv4，避免重复选网卡地址
             
         Returns:
             dict: {success, conn_id, message, state}
@@ -141,7 +144,8 @@ class TCPConnectionManager:
         # Socket 模式（默认）
         else:
             return self._handshake_socket(
-                target_ip, target_port, conn_id, timeout, use_tls, verify_tls, interface
+                target_ip, target_port, conn_id, timeout, use_tls, verify_tls,
+                interface, source_ip=source_ip
             )
 
     @staticmethod
@@ -205,13 +209,15 @@ class TCPConnectionManager:
         return candidates[0].address
 
     def _handshake_socket(self, target_ip, target_port, conn_id, timeout,
-                          use_tls=False, verify_tls=False, interface=None):
+                          use_tls=False, verify_tls=False, interface=None,
+                          source_ip=None):
         """标准 Socket 握手；可选绑定网卡并在 TCP 建立后执行真实 TLS 握手。"""
         sock = None
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.settimeout(timeout)
-            source_ip = self._interface_ipv4(interface, target_ip)
+            if source_ip is None:
+                source_ip = self._interface_ipv4(interface, target_ip)
             if source_ip:
                 sock.bind((source_ip, 0))
                 self.log(f'[TCP-Socket] 已绑定所选网卡源地址 {source_ip}，网卡：{interface}')
@@ -295,6 +301,8 @@ class TCPConnectionManager:
                 'message': 'TLS 握手失败: 超时（未回退普通 TCP）' if use_tls else '连接失败: 超时',
                 'state': 'TIMEOUT',
                 'target': f'{target_ip}:{target_port}',
+                'source_ip': source_ip,
+                'interface': interface,
                 'tls_enabled': bool(use_tls),
             }
         except ConnectionRefusedError:
@@ -302,19 +310,59 @@ class TCPConnectionManager:
                 try: sock.close()
                 except OSError: pass
             self.log(f"[TCP-Socket] 连接被拒绝 - {target_ip}:{target_port}")
-            return {'success': False, 'conn_id': None, 'message': '连接失败: 被拒绝', 'state': 'REFUSED', 'target': f'{target_ip}:{target_port}'}
+            return {
+                'success': False,
+                'conn_id': None,
+                'message': '连接失败: 被拒绝',
+                'state': 'REFUSED',
+                'target': f'{target_ip}:{target_port}',
+                'source_ip': source_ip,
+                'interface': interface,
+                'tls_enabled': bool(use_tls),
+            }
         except Exception as e:
             if sock:
                 try: sock.close()
                 except OSError: pass
             protocol = 'TLS' if use_tls else 'TCP'
             self.log(f"[{protocol}-Socket] 连接失败 - {target_ip}:{target_port} - {str(e)}")
+
+            winerror = getattr(e, 'winerror', None)
+            error_number = getattr(e, 'errno', None)
+            host_unreachable = winerror == 10065 or error_number == errno.EHOSTUNREACH
+            network_unreachable = winerror == 10051 or error_number == errno.ENETUNREACH
+            error_code = winerror or error_number
+            if host_unreachable or network_unreachable:
+                state = 'HOST_UNREACHABLE' if host_unreachable else 'NETWORK_UNREACHABLE'
+                reason = '主机不可达' if host_unreachable else '网络不可达'
+                code_text = (
+                    f'WinError {winerror}' if winerror
+                    else errno.errorcode.get(error_number, str(error_number))
+                )
+                detail = (
+                    f'{reason}（{code_text}）。这不是对端拒绝连接；请确认电脑所选网卡'
+                    '与设备在同一网络、目标 IP 未变化，并检查热点/AP 客户端隔离及路由'
+                )
+                failure_message = (
+                    f'TLS 握手失败: {detail}（未回退普通 TCP）'
+                    if use_tls else f'连接失败: {detail}'
+                )
+                failure_state = state
+            else:
+                failure_message = (
+                    f'TLS 握手失败: {str(e)}（未回退普通 TCP）'
+                    if use_tls else f'连接失败: {str(e)}'
+                )
+                failure_state = 'TLS_HANDSHAKE_FAILED' if use_tls else 'ERROR'
             return {
                 'success': False,
                 'conn_id': None,
-                'message': f'{protocol} 握手失败: {str(e)}（未回退普通 TCP）' if use_tls else f'连接失败: {str(e)}',
-                'state': 'TLS_HANDSHAKE_FAILED' if use_tls else 'ERROR',
+                'message': failure_message,
+                'state': failure_state,
                 'target': f'{target_ip}:{target_port}',
+                'source_ip': source_ip,
+                'interface': interface,
+                'error_code': error_code,
                 'tls_enabled': bool(use_tls),
             }
     

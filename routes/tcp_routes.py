@@ -81,8 +81,8 @@ def api_tcp_handshake():
     
     preparation = None
     interface = data.get('interface')
+    source_ip = None
     if mode == 'socket':
-        source_ip = None
         if interface:
             try:
                 source_ip = tcp_manager._interface_ipv4(interface, target_ip)
@@ -106,14 +106,43 @@ def api_tcp_handshake():
     verify_tls = use_tls and data.get('verify_tls', False) is True
     result = tcp_manager.one_click_handshake(
         target_ip, target_port, mode, interface=interface,
-        use_tls=use_tls, verify_tls=verify_tls
+        use_tls=use_tls, verify_tls=verify_tls, source_ip=source_ip
     )
     if preparation:
-        result['preparation'] = preparation.get('events', [])
+        result['preparation'] = list(preparation.get('events', []))
         result['adb_status'] = preparation.get('status')
         has_adb_resources = bool(
             preparation.get('created') or preparation.get('firewall_rules')
         )
+        if (
+            not result.get('success')
+            and result.get('state') == 'HOST_UNREACHABLE'
+            and has_adb_resources
+        ):
+            # 必须在失败清理前复核；否则无法区分监听失效与电脑到设备的网络不可达。
+            probe = adb_listener.inspect_listener(preparation, target_ip=target_ip)
+            if probe.get('success') and probe.get('ready'):
+                identity = (
+                    f'，PID={probe["listener_pid"]} 仍存活'
+                    if probe.get('listener_pid') else ''
+                )
+                result['preparation'].append(
+                    f'握手失败后复核：{probe["target"]} 仍处于 LISTEN{identity}；'
+                    '请检查电脑侧源地址、路由及热点/AP 客户端隔离'
+                )
+            elif probe.get('success'):
+                process_text = ''
+                if probe.get('listener_pid'):
+                    process_text = (
+                        '，进程仍存活' if probe.get('process_alive') else '，进程已退出'
+                    )
+                result['preparation'].append(
+                    f'握手失败后复核：{probe["target"]} 未保持有效 LISTEN{process_text}'
+                )
+            else:
+                result['preparation'].append(
+                    f'握手失败后复核失败：{probe.get("error", "未知错误")}'
+                )
         if result.get('success') and result.get('conn_id') and has_adb_resources:
             connection = tcp_manager.connections.get(result['conn_id'])
             if connection is not None:

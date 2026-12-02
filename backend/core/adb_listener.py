@@ -652,12 +652,16 @@ class ADBListenerManager:
 
         log_dir = '/data/local/tmp'
         log_path = f'{log_dir}/protocol-tester-{target_port}.log'
+        fifo_path = f'{log_dir}/protocol-tester-{target_port}.fifo'
         # Android 目标机可能没有 /tmp；重定向失败会让 nc 在执行前直接退出。
+        # Toybox nc 会在 stdin EOF 时 shutdown(socket)，/dev/null 因而可能造成
+        # “握手刚成功就断开”。FIFO 以读写方式打开，既没有数据也不会产生 EOF。
         start_command = (
             f"if [ ! -d {log_dir} ] || [ ! -w {log_dir} ]; then "
             f"echo 'log directory unavailable: {log_dir}' >&2; exit 126; "
             "elif command -v nc >/dev/null 2>&1; then "
-            f"nc -l -p {target_port} >{log_path} 2>&1 </dev/null & echo $!; "
+            f"rm -f {fifo_path}; mkfifo {fifo_path} || exit 125; "
+            f"nc -l -p {target_port} 0<>{fifo_path} >{log_path} 2>&1 & echo $!; "
             "elif command -v python3 >/dev/null 2>&1; then "
             f"python3 -m http.server {target_port} --bind 0.0.0.0 >{log_path} 2>&1 </dev/null & echo $!; "
             "else exit 127; fi"
@@ -681,7 +685,11 @@ class ADBListenerManager:
             if confirmed.returncode == 0:
                 break
         if confirmed is None or confirmed.returncode != 0:
-            self._shell(adb, serial, f'kill {listener_pid} 2>/dev/null || true', root=use_root)
+            self._shell(
+                adb, serial,
+                f'kill {listener_pid} 2>/dev/null || true; rm -f {fifo_path}',
+                root=use_root,
+            )
             detail_result = self._shell(
                 adb, serial, f'tail -n 5 {log_path} 2>/dev/null', root=use_root
             )
@@ -828,8 +836,10 @@ class ADBListenerManager:
                 if port:
                     # kill 返回成功不代表进程已退出或端口已释放，必须复核 LISTEN。
                     check_command = self._listen_check_command(port)
+                    fifo_path = f'/data/local/tmp/protocol-tester-{port}.fifo'
                     cleanup_command = (
                         f'kill {pid} 2>/dev/null || true; sleep 0.1; '
+                        f'rm -f {fifo_path}; '
                         f'if ( {check_command} ); then exit 1; else exit 0; fi'
                     )
                 else:

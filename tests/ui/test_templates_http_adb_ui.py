@@ -93,6 +93,56 @@ def test_http_template_only_loads_four_regions_and_never_sends(page, app_url):
     assert '[发送] ✓' not in log_text
 
 
+def test_http_template_has_blue_legal_and_red_abnormal_send_actions(page, app_url):
+    """HTTP 快捷模板提供独立双色发送按钮，并实际切换异常字段。"""
+    _open_app(page, app_url)
+    legal_button = page.locator('[data-testid="quick-legal-send-btn"]')
+    illegal_button = page.locator('[data-testid="quick-illegal-send-btn"]')
+    assert legal_button.is_disabled()
+    assert illegal_button.is_disabled()
+
+    page.locator('[data-testid="template-HTTP_GET"]').click()
+    assert legal_button.is_enabled()
+    assert illegal_button.is_enabled()
+    page.wait_for_timeout(350)
+    assert legal_button.evaluate(
+        'element => getComputedStyle(element).backgroundColor'
+    ) == 'rgb(14, 165, 233)'
+    assert illegal_button.evaluate(
+        'element => getComputedStyle(element).backgroundColor'
+    ) == 'rgb(239, 68, 68)'
+
+    page.locator('#sendModeSelect').select_option('simulate')
+    with page.expect_request(
+        lambda request: request.url.endswith('/api/scapy/build-multi')
+    ) as abnormal_request:
+        illegal_button.click()
+    abnormal_body = abnormal_request.value.post_data_json
+    assert abnormal_body['protocols'] == ['IP', 'TCP', 'HTTP']
+    assert abnormal_body['illegal_fields_map']['HTTP'] == ['HTTP.start_line']
+    assert abnormal_body['illegal_values_map']['HTTP']['HTTP.start_line'] == 'BROKEN REQUEST LINE'
+    assert page.evaluate('legalSendMode') is False
+    assert 'illegal' in (
+        page.locator('[data-testid="field-btn-HTTP-start_line"]').get_attribute('class') or ''
+    )
+
+    with page.expect_request(
+        lambda request: request.url.endswith('/api/scapy/build-multi')
+    ) as legal_request:
+        legal_button.click()
+    legal_body = legal_request.value.post_data_json
+    assert legal_body['illegal_fields_map']['HTTP'] == []
+    assert legal_body['fields']['HTTP']['method'] == 'GET'
+    assert page.evaluate('legalSendMode') is True
+
+    page.set_viewport_size({'width': 390, 'height': 844})
+    page.wait_for_timeout(100)
+    assert page.evaluate(
+        'document.documentElement.scrollWidth <= window.innerWidth'
+    )
+    assert illegal_button.bounding_box()['height'] >= 44
+
+
 def test_connection_templates_unlock_relock_and_tls_template_preserves_send_controls(
     page, app_url,
 ):

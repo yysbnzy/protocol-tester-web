@@ -115,7 +115,14 @@ def api_tcp_handshake():
             preparation.get('created') or preparation.get('firewall_rules')
         )
         if result.get('success') and result.get('conn_id') and has_adb_resources:
-            tcp_manager.connections[result['conn_id']]['adb_listener'] = preparation
+            connection = tcp_manager.connections.get(result['conn_id'])
+            if connection is not None:
+                connection['adb_listener'] = preparation
+            else:
+                # 对端可能在握手响应返回前就已关闭；监控线程先移除连接时，
+                # 路由仍需接管清理，且不能因写入已删除的连接而返回 500。
+                adb_listener.cleanup_listener(preparation)
+                result['adb_status'] = adb_listener._status()
         elif has_adb_resources:
             # 失败时回收工具新增的监听和规则，手工监听及原有规则不动。
             adb_listener.cleanup_listener(preparation)
@@ -233,7 +240,18 @@ def api_tcp_status(conn_id):
         tcp_manager = get_tcp_manager(make_logger())
     
     status = tcp_manager.get_connection_status(conn_id)
-    return jsonify(status)
+    if status is not None:
+        return jsonify(status)
+
+    closure = tcp_manager.get_connection_closure(conn_id)
+    if closure is not None:
+        return jsonify(closure), 410
+    return jsonify({
+        'conn_id': conn_id,
+        'state': 'closed',
+        'reason': '连接不存在或已主动关闭',
+        'message': '连接不存在或已主动关闭',
+    }), 404
 
 @tcp_bp.route('/send', methods=['POST'])
 def api_tcp_send():

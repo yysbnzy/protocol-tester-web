@@ -27,37 +27,24 @@ pip install pyinstaller
 
 ### 2. 打包命令
 
-```bash
-# 方式一：使用 build.py 脚本
-python build.py
-pyinstaller ProtocolTester.spec
+版本号优先读取 `--version` 参数，其次读取 `APP_VERSION` 环境变量；两者都未指定时使用根目录 `VERSION` 文件。后续发布只需更新其中一处版本号。
 
-# 方式二：直接打包
-pyinstaller --name ProtocolTester \
-    --onefile \
-    --add-data "static;static" \
-    --add-data "backend/core/config;backend/core/config" \
-    --hidden-import scapy.all \
-    --hidden-import scapy.layers.l2 \
-    --hidden-import scapy.layers.inet \
-    --hidden-import flask \
-    --hidden-import flask_socketio \
-    --hidden-import flask_cors \
-    --hidden-import psutil \
-    --hidden-import engineio \
-    --hidden-import engineio.async_drivers.threading \
-    app.py
+```bash
+# 方式一：一键打包并指定版本号
+python build_exe.py --version v3.1.4
+
+# 方式二：生成带版本号的 spec 后打包
+python build.py --version v3.1.4
+pyinstaller ProtocolTester.spec
 ```
 
 ### 3. 输出文件
 
-打包完成后，会在 `dist/` 目录生成：
-- `ProtocolTester.exe` - 单文件版本（推荐）
-- 或 `ProtocolTester/` 文件夹 - 多文件版本
+打包完成后，会在 `dist/` 目录生成 `ProtocolTester-v3.1.4.exe`。文件名中的版本号随实际构建版本变化，不再固定为 `ProtocolTester.exe`。
 
 ### 4. 运行
 
-双击 `ProtocolTester.exe` 即可运行，会自动打开浏览器访问 `http://127.0.0.1:5000/`
+双击对应版本的 EXE（例如 `ProtocolTester-v3.1.4.exe`）即可运行，会自动打开浏览器访问 `http://127.0.0.1:5000/`
 
 **注意：需要以管理员权限运行**（因为原始报文发送需要管理员权限）
 

@@ -364,3 +364,27 @@ def test_tcp_monitor_idle_timeout_cleans_up_and_emits_connection_closed():
     assert events[0]['conn_id'] == 'conn-idle'
     assert events[0]['reason'] == '连接空闲超过 300 秒，已自动关闭'
     assert events[0]['tls_enabled'] is True
+
+
+def test_tcp_status_route_returns_monitor_close_reason(client):
+    from backend.core.tcp_manager import ConnectionState, TCPConnectionManager
+
+    manager = TCPConnectionManager()
+    manager.connections['conn-diagnostic'] = {
+        'socket': _ClosedSocket(),
+        'state': ConnectionState.ESTABLISHED,
+        'target_ip': '172.23.201.224',
+        'target_port': 80,
+        'mode': 'socket',
+        'tls_enabled': False,
+        'last_activity': datetime.now(),
+    }
+
+    with patch('routes.tcp_routes.tcp_manager', manager), \
+         patch.object(manager, '_cleanup_adb_listener'):
+        manager._monitor_connection('conn-diagnostic')
+        response = client.get('/api/tcp/status/conn-diagnostic')
+
+    assert response.status_code == 410
+    assert response.get_json()['reason'] == '对端已关闭连接'
+    assert manager.get_connection_status('conn-diagnostic') is None

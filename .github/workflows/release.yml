@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号 (如: v3.1.4)'
+        description: '版本号 (如: v3.4.1)'
         required: true
-        default: 'v3.1.4'
+        default: 'v3.4.1'
   # 推送 tag 时自动触发
   push:
     tags:
@@ -36,15 +36,8 @@ jobs:
 
       - name: Build EXE
         run: python build_exe.py
-
-      - name: Rename output
-        shell: pwsh
-        run: |
-          $version = "${{ github.event.inputs.version || github.ref_name }}"
-          $src = "dist/ProtocolTester.exe"
-          $dst = "dist/ProtocolTester-$version.exe"
-          Copy-Item $src $dst
-          Write-Host "Output: $dst"
+        env:
+          APP_VERSION: ${{ github.event.inputs.version || github.ref_name }}
 
       - name: Upload to Release
         uses: softprops/action-gh-release@v1

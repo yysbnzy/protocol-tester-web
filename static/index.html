@@ -32,11 +32,15 @@
             </div>
         </div>
 
-        <!-- 快捷模板：仅装载四区，实际发送仍由发送控制执行 -->
+        <!-- 快捷模板：模板按钮仅装载四区，右侧按钮提供明确的合法/异常发送 -->
         <div class="quick-template-bar" data-testid="quick-template-bar">
             <span class="quick-template-label">快捷模板</span>
             <div class="quick-template-list" id="quickTemplateList"></div>
-            <span class="quick-template-hint">仅装载，不发送</span>
+            <div class="quick-template-actions" role="group" aria-label="快捷模板发送">
+                <button type="button" class="quick-template-send-btn legal" id="quickLegalSendBtn" data-testid="quick-legal-send-btn" disabled>发送合法包</button>
+                <button type="button" class="quick-template-send-btn illegal" id="quickIllegalSendBtn" data-testid="quick-illegal-send-btn" disabled>发送异常包</button>
+            </div>
+            <span class="quick-template-hint">先选模板，再发送</span>
         </div>
 
         <!-- 主内容 - 居中 -->

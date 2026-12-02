@@ -1,5 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
+import sys
+
 from PyInstaller.utils.hooks import collect_all
+
+sys.path.insert(0, SPECPATH)
+from build_versioning import executable_stem, resolve_version
 
 datas = [('static', 'static'), ('backend', 'backend'), ('routes', 'routes')]
 binaries = []
@@ -43,7 +48,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='ProtocolTester',
+    name=executable_stem(resolve_version()),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

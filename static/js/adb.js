@@ -69,6 +69,11 @@ function syncAdbPanelHeight() {
     const sendPanel = document.querySelector('.middle-area > .panel:nth-child(5)');
     const adbPanel = document.querySelector('.adb-assist-panel');
     if (!sendPanel || !adbPanel) return;
+    if (window.matchMedia('(max-width: 640px)').matches) {
+        // 手机端两块面板按内容排列，不再复制发送面板的整块高度。
+        adbPanel.style.height = 'auto';
+        return;
+    }
     adbPanel.style.height = `${sendPanel.getBoundingClientRect().height}px`;
 }
 

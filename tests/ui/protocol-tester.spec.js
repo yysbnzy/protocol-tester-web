@@ -341,7 +341,11 @@ test.describe('Protocol Tester Web UI', () => {
     await page.route('**/api/tcp/status/gate-conn', route => route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ success: true, state: established ? 'established' : 'closed' }),
+      body: JSON.stringify({
+        success: true,
+        state: established ? 'established' : 'closed',
+        reason: established ? undefined : '对端已关闭连接',
+      }),
     }));
     const urgent = page.locator('[data-testid="template-TCP_URG_FFFF"]');
     await expect(urgent).toBeDisabled();
@@ -359,6 +363,9 @@ test.describe('Protocol Tester Web UI', () => {
     established = false;
     await expect(urgent).toBeDisabled({ timeout: 7000 });
     expect(await page.evaluate(() => tcpConnId)).toBeNull();
+    await expect(page.locator('[data-testid="log-output"]')).toHaveValue(
+      /连接状态已失效：对端已关闭连接，请重新一键握手/
+    );
   });
 
   // 28. HTTPS Socket 走 HTTP 组包与 TLS Socket 应用数据路径（浏览器请求拦截，不是真实设备）

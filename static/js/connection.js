@@ -92,10 +92,14 @@
                 const monitoringConnId = tcpConnId;
                 try {
                     const response = await fetch(`/api/tcp/status/${encodeURIComponent(monitoringConnId)}`);
-                    const status = await response.json();
+                    const status = await response.json().catch(() => null);
                     if (tcpConnId !== monitoringConnId) return;
                     if (!response.ok || !status || status.state !== 'established') {
-                        invalidateConnection('后端连接已关闭或状态异常');
+                        const reason = status?.reason || status?.message
+                            || (response.ok
+                                ? `后端返回了异常连接状态：${status?.state || '未知'}`
+                                : `连接状态查询失败（HTTP ${response.status}）`);
+                        invalidateConnection(reason);
                     }
                 } catch (error) {
                     if (tcpConnId === monitoringConnId) {

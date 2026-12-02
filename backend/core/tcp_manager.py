@@ -26,6 +26,7 @@ class TCPConnectionManager:
     
     def __init__(self, logger=None, connection_event_handler=None):
         self.connections = {}  # conn_id -> connection info
+        self.closed_connections = {}  # conn_id -> 最近关闭原因，供前端轮询读取
         self.logger = logger
         self.connection_event_handler = connection_event_handler
         self.lock = threading.Lock()
@@ -34,6 +35,28 @@ class TCPConnectionManager:
         """记录日志"""
         if self.logger:
             self.logger(message)
+
+    def _remember_connection_closed(self, conn_id, reason, connection):
+        """保留短期关闭记录，避免状态轮询把具体原因吞成统一错误。"""
+        with self.lock:
+            self.closed_connections[conn_id] = {
+                'conn_id': conn_id,
+                'state': connection['state'].value,
+                'reason': reason,
+                'message': reason,
+                'target': f"{connection['target_ip']}:{connection['target_port']}",
+                'closed_at': datetime.now().isoformat(),
+            }
+            # 仅保留最近的诊断记录，避免长期运行时无限增长。
+            while len(self.closed_connections) > 100:
+                oldest_conn_id = next(iter(self.closed_connections))
+                del self.closed_connections[oldest_conn_id]
+
+    def get_connection_closure(self, conn_id):
+        """读取监控线程记录的关闭原因；主动断开的语义仍由 close 接口返回。"""
+        with self.lock:
+            closure = self.closed_connections.get(conn_id)
+            return dict(closure) if closure else None
 
     def _notify_connection_closed(self, conn_id, reason, connection):
         """监控线程只通过注入回调通知，避免依赖 Flask 应用上下文。"""
@@ -726,6 +749,7 @@ class TCPConnectionManager:
             time.sleep(1)
 
         if closed_connection:
+            self._remember_connection_closed(conn_id, close_reason, closed_connection)
             self._cleanup_adb_listener(closed_connection)
             self._notify_connection_closed(conn_id, close_reason, closed_connection)
     

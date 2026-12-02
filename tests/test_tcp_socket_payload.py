@@ -4,6 +4,7 @@
 import json
 import socket
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
@@ -149,6 +150,37 @@ def test_established_socket_sends_only_payload_not_tcp_header(client):
     client.post('/api/tcp/close', data=json.dumps({
         'conn_id': handshake_body['conn_id'],
     }), content_type='application/json')
+
+
+def test_socket_connection_survives_frontend_status_poll_interval(client):
+    payload = b'PING'
+    port, received, thread = _start_receiver(len(payload))
+    handshake = client.post('/api/tcp/handshake', json={
+        'target_ip': '127.0.0.1',
+        'target_port': port,
+        'mode': 'socket',
+    })
+    handshake_body = handshake.get_json()
+    assert handshake_body['success'] is True, handshake_body
+
+    # 前端每两秒查询一次状态；跨过该周期后连接仍必须可查询、可发送。
+    time.sleep(2.3)
+    status = client.get(f"/api/tcp/status/{handshake_body['conn_id']}")
+    assert status.status_code == 200
+    assert status.get_json()['state'] == 'established'
+
+    sent = client.post('/api/tcp/attack', json={
+        'conn_id': handshake_body['conn_id'],
+        'packet_data': {'payload': 'ascii:PING'},
+        'count': 1,
+        'interval': 0,
+    })
+    thread.join(timeout=5)
+
+    assert sent.get_json()['success'] is True
+    assert received['error'] is None
+    assert received['data'] == payload
+    client.post('/api/tcp/close', json={'conn_id': handshake_body['conn_id']})
 
 
 def test_handshake_binds_selected_nic_before_connecting():

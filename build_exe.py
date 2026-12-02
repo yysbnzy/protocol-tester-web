@@ -4,10 +4,13 @@ Protocol Tester Web - 打包脚本
 打包成单文件EXE，包含静态资源
 """
 
+import argparse
 import os
 import sys
 import shutil
 import subprocess
+
+from build_versioning import executable_stem, resolve_version
 
 # GitHub Windows Runner 默认使用 cp1252，先强制 UTF-8 再输出中文构建日志。
 if hasattr(sys.stdout, 'reconfigure'):
@@ -27,9 +30,10 @@ def clean_build():
             shutil.rmtree(d)
             print(f"[Build] 已删除: {d}")
 
-def build_exe():
-    """使用PyInstaller打包"""
-    print("[Build] 开始打包 protocol-tester-web...")
+def build_exe(version):
+    """使用 PyInstaller 打包，并直接将版本号写入 EXE 文件名。"""
+    exe_stem = executable_stem(version)
+    print(f"[Build] 开始打包 protocol-tester-web，输出名称: {exe_stem}.exe")
     
     # 入口脚本 - 创建一个临时入口文件
     entry_script = os.path.join(PROJECT_ROOT, 'run_app.py')
@@ -81,7 +85,7 @@ if __name__ == '__main__':
     cmd = [
         'pyinstaller',
         '--onefile',              # 单文件
-        '--name', 'ProtocolTester',
+        '--name', exe_stem,
         '--add-data', f'static{os.pathsep}static',  # 包含静态文件
         '--add-data', f'backend{os.pathsep}backend',  # 包含后端模块
         '--add-data', f'routes{os.pathsep}routes',  # 包含路由
@@ -129,9 +133,9 @@ if __name__ == '__main__':
     print("[Build] 打包完成!")
     return True
 
-def check_output():
-    """检查输出文件"""
-    exe_path = os.path.join(DIST_DIR, 'ProtocolTester.exe')
+def check_output(version):
+    """检查带版本号的输出文件。"""
+    exe_path = os.path.join(DIST_DIR, f'{executable_stem(version)}.exe')
     if os.path.exists(exe_path):
         size = os.path.getsize(exe_path)
         size_mb = size / (1024 * 1024)
@@ -139,18 +143,28 @@ def check_output():
         print(f"[Build] 文件大小: {size_mb:.2f} MB")
         return exe_path
     else:
-        print("[Build] 未找到输出文件!")
+        print(f"[Build] 未找到输出文件: {exe_path}")
         return None
 
+
 def main():
+    parser = argparse.ArgumentParser(description='打包带版本号的 Protocol Tester EXE')
+    parser.add_argument('--version', help='应用版本号，例如 v3.1.4；默认读取 APP_VERSION 或 VERSION')
+    args = parser.parse_args()
+    try:
+        version = resolve_version(args.version)
+    except ValueError as exc:
+        parser.error(str(exc))
+
     print("=" * 60)
     print("Protocol Tester Web - 打包工具")
+    print(f"版本: {version}")
     print("=" * 60)
-    
+
     clean_build()
-    
-    if build_exe():
-        exe_path = check_output()
+
+    if build_exe(version):
+        exe_path = check_output(version)
         if exe_path:
             print(f"\n[Build] 打包成功!")
             print(f"[Build] EXE路径: {exe_path}")

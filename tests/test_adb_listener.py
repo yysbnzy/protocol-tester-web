@@ -64,6 +64,10 @@ def test_start_nc_listener_and_confirm_listen():
     assert result['serial'] == '10.219.115.83:5555'
     start_command = run.call_args_list[5].args[0][-1]
     assert 'nc -l -p 80' in start_command
+    assert 'mkfifo /data/local/tmp/protocol-tester-80.fifo' in start_command
+    assert '0<>/data/local/tmp/protocol-tester-80.fifo' in start_command
+    assert 'nc -l -p 80 0<>/data/local/tmp/protocol-tester-80.fifo' in start_command
+    assert 'nc -l -p 80 >/data/local/tmp' not in start_command
     assert 'nohup' not in start_command
     assert '>/data/local/tmp/protocol-tester-80.log' in start_command
     assert '>/tmp/' not in start_command
@@ -210,6 +214,39 @@ def test_failed_handshake_cleans_created_listener():
     cleanup.assert_called_once_with(listener_info)
 
 
+def test_peer_close_race_still_cleans_listener_without_server_error():
+    app.config['TESTING'] = True
+    limiter.enabled = False
+    listener_info = {
+        'success': True,
+        'created': True,
+        'listener_pid': 4321,
+        'serial': '10.219.115.83:5555',
+        'events': ['临时监听已就绪'],
+    }
+    with app.test_client() as client, \
+         patch('routes.tcp_routes.adb_listener.prepare_for_handshake', return_value=listener_info), \
+         patch('routes.tcp_routes.adb_listener.cleanup_listener', return_value=True) as cleanup, \
+         patch('routes.tcp_routes.tcp_manager') as manager:
+        # 模拟监控线程在 handshake 路由附加监听信息前就移除了连接。
+        manager.connections = {}
+        manager.one_click_handshake.return_value = {
+            'success': True,
+            'conn_id': 'sock-race',
+            'message': '握手成功',
+            'state': 'ESTABLISHED',
+        }
+        response = client.post('/api/tcp/handshake', json={
+            'target_ip': '10.219.115.83',
+            'target_port': 80,
+            'mode': 'socket',
+        })
+
+    assert response.status_code == 200
+    assert response.get_json()['success'] is True
+    cleanup.assert_called_once_with(listener_info)
+
+
 def test_close_connection_cleans_created_listener():
     app.config['TESTING'] = True
     limiter.enabled = False
@@ -298,6 +335,7 @@ def test_cleanup_command_rechecks_listen_state():
     assert cleaned is True
     command = shell.call_args.args[2]
     assert 'kill 4321' in command
+    assert 'rm -f /data/local/tmp/protocol-tester-80.fifo' in command
     assert 'ss -tln' in command
     assert 'if (' in command
 

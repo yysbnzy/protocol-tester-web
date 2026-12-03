@@ -53,6 +53,20 @@ def _decode_socket_payload(packet_data):
         raise ValueError('HEX Payload 必须包含完整字节')
     return packet_data.encode('utf-8')
 
+
+def _is_standard_fatal_tls_alert(packet_bytes):
+    """仅识别结构完整的 TLS Alert Record；warning 和畸形帧不算 fatal。"""
+    if len(packet_bytes) < 7 or packet_bytes[0] != 0x15:
+        return False
+    if packet_bytes[1] != 0x03 or packet_bytes[2] not in (0x01, 0x02, 0x03):
+        return False
+    payload_length = int.from_bytes(packet_bytes[3:5], 'big')
+    payload = packet_bytes[5:]
+    if payload_length != len(payload) or payload_length < 2 or payload_length % 2:
+        return False
+    return any(payload[offset] == 0x02 for offset in range(0, payload_length, 2))
+
+
 @tcp_bp.route('/handshake', methods=['POST'])
 def api_tcp_handshake():
     """TCP三次握手"""
@@ -210,17 +224,35 @@ def api_tcp_attack():
         return jsonify({'success': False, 'message': str(exc)}), 400
 
     # 4. 通过已建立的 Socket 连接发送，禁止把自组 TCP 头写入应用数据流。
+    fatal_alert_record = _is_standard_fatal_tls_alert(packet_bytes)
     try:
         conn_detail = tcp_manager.connections.get(conn_id)
         if conn_detail and conn_detail.get('mode') == 'socket' and 'socket' in conn_detail:
             result = tcp_manager.send_malformed_packet_batch(
                 conn_id, packet_bytes, count, interval, is_binary=True
             )
-            # 检查原连接是否被畸形包打断
+            # fatal Alert 发送后保持本地 Socket，由监控线程等待对端 FIN／RST。
+            # 这里绝不调用 close_connection()，否则会把本地主动关闭伪装成车机响应。
             time.sleep(0.5)
             conn_alive = tcp_manager.get_connection_status(conn_id) is not None
+            closure = None if conn_alive else tcp_manager.get_connection_closure(conn_id)
+            fatal_alert_sent = bool(
+                fatal_alert_record
+                and not conn_detail.get('tls_enabled', False)
+                and result.get('success_count', 0) > 0
+            )
+            peer_close_observed = bool(
+                fatal_alert_sent and closure
+                and closure.get('close_initiator') == 'peer'
+            )
             response = dict(result)
-            response['connection_alive'] = conn_alive
+            response.update({
+                'connection_alive': conn_alive,
+                'fatal_alert_sent': fatal_alert_sent,
+                'awaiting_peer_close': bool(fatal_alert_sent and conn_alive),
+                'peer_close_observed': peer_close_observed,
+                'closure': closure,
+            })
             return jsonify(response)
         else:
             return jsonify({

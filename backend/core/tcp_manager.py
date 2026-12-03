@@ -46,6 +46,8 @@ class TCPConnectionManager:
                 'reason': reason,
                 'message': reason,
                 'target': f"{connection['target_ip']}:{connection['target_port']}",
+                'close_initiator': connection.get('close_initiator'),
+                'close_signal': connection.get('close_signal'),
                 'closed_at': datetime.now().isoformat(),
             }
             # 仅保留最近的诊断记录，避免长期运行时无限增长。
@@ -71,6 +73,8 @@ class TCPConnectionManager:
                 'target': f"{connection['target_ip']}:{connection['target_port']}",
                 'mode': connection.get('mode'),
                 'tls_enabled': connection.get('tls_enabled', False),
+                'close_initiator': connection.get('close_initiator'),
+                'close_signal': connection.get('close_signal'),
             })
         except Exception as exc:
             self.log(f'[TCP] 连接关闭事件通知失败: {exc}')
@@ -777,8 +781,16 @@ class TCPConnectionManager:
                         conn['bytes_received'] += len(data)
                         conn['last_activity'] = datetime.now()
                     else:
-                        close_reason = '对端已关闭连接'
-                        self.log(f"[TCP] 对端关闭连接 - {conn_id}")
+                        # EOF 是对端 FIN 的 Socket 表现。此处 close() 只是响应 FIN 后
+                        # 完成本地收尾，不是工具在 Alert 后主动发起断连。
+                        close_reason = '对端已主动关闭连接（收到 FIN）'
+                        conn['close_initiator'] = 'peer'
+                        conn['close_signal'] = 'FIN'
+                        self.log(f"[TCP] 对端主动关闭连接（收到 FIN） - {conn_id}")
+                        try:
+                            conn['socket'].close()
+                        except OSError:
+                            pass
                         conn['state'] = ConnectionState.CLOSED
                         closed_connection = conn
                         del self.connections[conn_id]
@@ -786,6 +798,19 @@ class TCPConnectionManager:
 
                 except (BlockingIOError, ssl.SSLWantReadError):
                     conn['socket'].setblocking(True)
+                except ConnectionResetError:
+                    close_reason = '对端已重置连接（收到 RST）'
+                    conn['close_initiator'] = 'peer'
+                    conn['close_signal'] = 'RST'
+                    self.log(f"[TCP] 对端重置连接（收到 RST） - {conn_id}")
+                    try:
+                        conn['socket'].close()
+                    except OSError:
+                        pass
+                    conn['state'] = ConnectionState.CLOSED
+                    closed_connection = conn
+                    del self.connections[conn_id]
+                    break
                 except Exception as e:
                     close_reason = f'连接异常：{e}'
                     self.log(f"[TCP] 连接异常 - {conn_id} - {str(e)}")

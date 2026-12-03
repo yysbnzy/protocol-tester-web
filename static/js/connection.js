@@ -279,6 +279,15 @@
                     } else {
                         addLog(`[发送] ✗ TLS 原始 Record 失败 - ${result.message || result.error || '未知错误'}`);
                     }
+                    if (result.awaiting_peer_close) {
+                        addLog('[TLS] fatal Alert 已发送；本工具保持 Socket，等待对端主动断连，不会主动关闭');
+                    }
+                    // 只有后端已经观察到关闭并留下原因时才撤销连接状态。
+                    // 发送成功本身不代表车机已处理 Alert，更不能用来模拟对端 FIN。
+                    if (result.connection_alive === false && result.closure) {
+                        invalidateConnection(result.closure.reason || result.closure.message || '对端已关闭连接');
+                        if (typeof refreshAdbStatus === 'function') refreshAdbStatus();
+                    }
                 } catch (error) {
                     addLog(`[发送] ✗ TLS 原始 Record 错误 - ${error.message}`);
                 }

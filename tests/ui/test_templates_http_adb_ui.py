@@ -450,7 +450,7 @@ def test_tls_single_field_error_templates_send_controlled_exact_records(page, ap
 
 
 def test_tls_alert_quick_template_sends_raw_record_over_plain_tcp_socket(page, app_url):
-    """TLS ALERT 复用普通 TCP 连接，完整发送七字节 Record，不再误走 TLS 应用数据分支。"""
+    """fatal Alert 发送后保持连接并等待车机，而不是由前端主动断开。"""
     _open_app(page, app_url)
     page.locator('#targetIp').fill('172.23.201.224')
     page.locator('#targetPort').fill('443')
@@ -459,6 +459,7 @@ def test_tls_alert_quick_template_sends_raw_record_over_plain_tcp_socket(page, a
         tcpConnId = 'plain-tcp-conn';
         tcpConnectionInfo = {tls_enabled: false};
         tcpConnectionContext = getConnectionContextKey();
+        document.getElementById('handshakeBtn').classList.add('connected');
         updateQuickTemplateStates();
     }""")
     page.route('**/api/tcp/attack', lambda route: route.fulfill(
@@ -466,6 +467,8 @@ def test_tls_alert_quick_template_sends_raw_record_over_plain_tcp_socket(page, a
         content_type='application/json',
         json={
             'success': True, 'total_sent': 7, 'connection_alive': True,
+            'fatal_alert_sent': True, 'awaiting_peer_close': True,
+            'peer_close_observed': False, 'closure': None,
             'message': '发送成功 (7 bytes)',
         },
     ))
@@ -480,11 +483,73 @@ def test_tls_alert_quick_template_sends_raw_record_over_plain_tcp_socket(page, a
     assert body['mode'] == 'socket'
     page.wait_for_function(
         "document.querySelector('[data-testid=\"log-output\"]').value.includes("
-        "'TLS 原始 Record 已发送 - 7 bytes')"
+        "'等待对端主动断连')"
     )
     log_text = page.locator('[data-testid="log-output"]').input_value()
+    assert 'TLS 原始 Record 已发送 - 7 bytes' in log_text
     assert '不执行 TLS 握手或二次加密' in log_text
     assert '当前是一键握手建立的普通 TCP 连接' not in log_text
+    assert page.evaluate('tcpConnId') == 'plain-tcp-conn'
+    assert 'connected' in page.locator('#handshakeBtn').get_attribute('class')
+
+
+def test_peer_fin_response_immediately_relocks_ui_without_calling_close(page, app_url):
+    """只有后端确认对端 FIN 才撤销主按钮和模板连接状态。"""
+    _open_app(page, app_url)
+    _enable_plain_socket_templates(page)
+    page.evaluate("document.getElementById('handshakeBtn').classList.add('connected')")
+    close_requests = []
+    page.on('request', lambda request: close_requests.append(request.url)
+            if urlparse(request.url).path == '/api/tcp/close' else None)
+    page.route('**/api/tcp/attack', lambda route: route.fulfill(
+        status=200,
+        content_type='application/json',
+        json={
+            'success': True, 'total_sent': 7, 'connection_alive': False,
+            'fatal_alert_sent': True, 'awaiting_peer_close': False,
+            'peer_close_observed': True,
+            'closure': {
+                'reason': '对端已主动关闭连接（收到 FIN）',
+                'message': '对端已主动关闭连接（收到 FIN）',
+                'close_initiator': 'peer', 'close_signal': 'FIN',
+            },
+        },
+    ))
+
+    page.locator('[data-testid="template-TLS_ALERT"]').click()
+    page.locator('[data-testid="send-btn"]').click()
+    page.wait_for_function('tcpConnId === null')
+    assert 'connected' not in page.locator('#handshakeBtn').get_attribute('class')
+    assert not _is_template_enabled(page, 'TLS_ALERT')
+    assert '对端已主动关闭连接（收到 FIN）' in page.locator(
+        '[data-testid="log-output"]'
+    ).input_value()
+    assert close_requests == []
+
+
+def test_close_notify_does_not_enter_fatal_peer_wait(page, app_url):
+    _open_app(page, app_url)
+    _enable_plain_socket_templates(page)
+    page.route('**/api/tcp/attack', lambda route: route.fulfill(
+        status=200,
+        content_type='application/json',
+        json={
+            'success': True, 'total_sent': 7, 'connection_alive': True,
+            'fatal_alert_sent': False, 'awaiting_peer_close': False,
+            'peer_close_observed': False, 'closure': None,
+        },
+    ))
+
+    page.locator('[data-testid="template-TLS_ALERT_CLOSE_NOTIFY"]').click()
+    page.locator('[data-testid="send-btn"]').click()
+    page.wait_for_function(
+        "document.querySelector('[data-testid=\"log-output\"]').value.includes("
+        "'TLS 原始 Record 已发送 - 7 bytes')"
+    )
+    assert page.evaluate('tcpConnId') == 'plain-tls-test-conn'
+    assert '等待对端主动断连' not in page.locator(
+        '[data-testid="log-output"]'
+    ).input_value()
 
 
 def test_connection_templates_unlock_relock_and_tls_template_preserves_send_controls(

@@ -5,14 +5,15 @@ import json
 import socket
 import threading
 import time
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 import pytest
 
 from app import app, init_app, limiter
-from backend.core.tcp_manager import TCPConnectionManager
-from routes.tcp_routes import _decode_socket_payload
+from backend.core.tcp_manager import ConnectionState, TCPConnectionManager
+from routes.tcp_routes import _decode_socket_payload, _is_standard_fatal_tls_alert
 
 
 init_app()
@@ -293,3 +294,144 @@ def test_handshake_reuses_source_ip_selected_for_adb_firewall():
     select_source.assert_not_called()
     sock.bind.assert_called_once_with(('10.187.233.154', 0))
     assert result['source_ip'] == '10.187.233.154'
+
+
+@pytest.mark.parametrize('record,expected', [
+    ('1503030002026e', True),   # fatal / unsupported_extension
+    ('15030300020228', True),   # fatal / handshake_failure
+    ('15030300020100', False),  # warning / close_notify
+    ('1503030002010a', False),  # warning / unexpected_message
+    ('15030300020300', False),  # 非法 Alert level
+    ('150303000302026e', False),  # Record 长度与实际内容不符
+    ('1603030002026e', False),  # 非 Alert Content Type
+    ('15ffff0002026e', False),  # 非法 Record Version
+])
+def test_standard_fatal_tls_alert_detection(record, expected):
+    assert _is_standard_fatal_tls_alert(bytes.fromhex(record)) is expected
+
+
+def test_fatal_alert_send_failure_does_not_wait_or_close(client):
+    manager = TCPConnectionManager()
+    sock = Mock()
+    sock.sendall.side_effect = BrokenPipeError('模拟发送失败')
+    manager.connections['fatal-fail'] = {
+        'socket': sock,
+        'state': ConnectionState.ESTABLISHED,
+        'target_ip': '127.0.0.1',
+        'target_port': 443,
+        'created_at': datetime.now(),
+        'last_activity': datetime.now(),
+        'bytes_sent': 0,
+        'bytes_received': 0,
+        'packets_sent': 0,
+        'error_count': 0,
+        'mode': 'socket',
+        'tls_enabled': False,
+    }
+
+    with patch('routes.tcp_routes.tcp_manager', manager), \
+         patch('routes.tcp_routes.time.sleep'):
+        response = client.post('/api/tcp/attack', json={
+            'conn_id': 'fatal-fail',
+            'packet_data': {'hex': '1503030002026e'},
+            'count': 1,
+            'interval': 0,
+        })
+
+    body = response.get_json()
+    assert body['success'] is False
+    assert body['fatal_alert_sent'] is False
+    assert body['awaiting_peer_close'] is False
+    assert body['peer_close_observed'] is False
+    assert body['connection_alive'] is True
+    sock.shutdown.assert_not_called()
+    sock.close.assert_not_called()
+
+
+def test_vehicle_fin_after_fatal_alert_drives_passive_close_and_status(client):
+    """模拟车机先收 Alert、再发 FIN；工具之前不得主动结束 Socket。"""
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(('127.0.0.1', 0))
+    server.listen(1)
+    server.settimeout(5)
+    port = server.getsockname()[1]
+    vehicle = {
+        'data': b'', 'early_eof': None, 'fin_sent': False,
+        'client_eof_after_fin': False, 'error': None,
+    }
+
+    def receive_alert_then_initiate_fin():
+        conn = None
+        try:
+            conn, _ = server.accept()
+            conn.settimeout(3)
+            chunks = []
+            while sum(map(len, chunks)) < 7:
+                chunk = conn.recv(7 - sum(map(len, chunks)))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            vehicle['data'] = b''.join(chunks)
+
+            # 给工具一个主动误关闭的机会；正确实现此处只能超时，不能读到 EOF。
+            conn.settimeout(0.2)
+            try:
+                vehicle['early_eof'] = conn.recv(1) == b''
+            except socket.timeout:
+                vehicle['early_eof'] = False
+
+            # 车机应用决定断连：先向工具发送 FIN，再等待工具被动完成关闭。
+            conn.shutdown(socket.SHUT_WR)
+            vehicle['fin_sent'] = True
+            conn.settimeout(4)
+            vehicle['client_eof_after_fin'] = conn.recv(1) == b''
+        except Exception as exc:
+            vehicle['error'] = str(exc)
+        finally:
+            if conn is not None:
+                conn.close()
+            server.close()
+
+    thread = threading.Thread(target=receive_alert_then_initiate_fin, daemon=True)
+    thread.start()
+    handshake = client.post('/api/tcp/handshake', json={
+        'target_ip': '127.0.0.1', 'target_port': port, 'mode': 'socket',
+    })
+    handshake_body = handshake.get_json()
+    assert handshake_body['success'] is True, handshake_body
+    conn_id = handshake_body['conn_id']
+
+    try:
+        sent = client.post('/api/tcp/attack', json={
+            'conn_id': conn_id,
+            'packet_data': {'hex': '1503030002026e'},
+            'count': 1,
+            'interval': 0,
+        })
+        sent_body = sent.get_json()
+        assert sent_body['success'] is True, sent_body
+        assert sent_body['fatal_alert_sent'] is True
+        assert sent_body['total_sent'] == 7
+
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            status = client.get(f'/api/tcp/status/{conn_id}')
+            if status.status_code == 410:
+                break
+            time.sleep(0.1)
+        closure = status.get_json()
+        assert status.status_code == 410, closure
+        assert closure['close_initiator'] == 'peer'
+        assert closure['close_signal'] == 'FIN'
+        assert closure['reason'] == '对端已主动关闭连接（收到 FIN）'
+    finally:
+        if client.get(f'/api/tcp/status/{conn_id}').status_code == 200:
+            client.post('/api/tcp/close', json={'conn_id': conn_id})
+
+    thread.join(timeout=5)
+    assert vehicle['error'] is None
+    assert vehicle['data'] == bytes.fromhex('1503030002026e')
+    assert vehicle['early_eof'] is False
+    assert vehicle['fin_sent'] is True
+    assert vehicle['client_eof_after_fin'] is True

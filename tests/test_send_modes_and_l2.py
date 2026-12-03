@@ -296,12 +296,16 @@ class TestSendResultRegression:
 class _ClosedSocket:
     def __init__(self):
         self.blocking_modes = []
+        self.closed = False
 
     def setblocking(self, enabled):
         self.blocking_modes.append(enabled)
 
     def recv(self, _size):
         return b''
+
+    def close(self):
+        self.closed = True
 
 
 def test_tcp_monitor_peer_close_cleans_up_and_emits_connection_closed():
@@ -328,13 +332,16 @@ def test_tcp_monitor_peer_close_cleans_up_and_emits_connection_closed():
     cleanup.assert_called_once()
     assert events == [{
         'conn_id': 'conn-close',
-        'reason': '对端已关闭连接',
-        'message': '对端已关闭连接',
+        'reason': '对端已主动关闭连接（收到 FIN）',
+        'message': '对端已主动关闭连接（收到 FIN）',
         'target': '192.168.2.20:80',
         'mode': 'socket',
         'tls_enabled': False,
+        'close_initiator': 'peer',
+        'close_signal': 'FIN',
     }]
     assert sock.blocking_modes == [False, True]
+    assert sock.closed is True
 
 
 def test_tcp_monitor_idle_timeout_cleans_up_and_emits_connection_closed():
@@ -386,5 +393,37 @@ def test_tcp_status_route_returns_monitor_close_reason(client):
         response = client.get('/api/tcp/status/conn-diagnostic')
 
     assert response.status_code == 410
-    assert response.get_json()['reason'] == '对端已关闭连接'
+    assert response.get_json()['reason'] == '对端已主动关闭连接（收到 FIN）'
+    assert response.get_json()['close_initiator'] == 'peer'
+    assert response.get_json()['close_signal'] == 'FIN'
     assert manager.get_connection_status('conn-diagnostic') is None
+
+
+def test_tcp_monitor_peer_rst_is_distinct_from_fin():
+    from backend.core.tcp_manager import ConnectionState, TCPConnectionManager
+
+    class ResetSocket(_ClosedSocket):
+        def recv(self, _size):
+            raise ConnectionResetError('模拟车机 RST')
+
+    events = []
+    manager = TCPConnectionManager(connection_event_handler=events.append)
+    sock = ResetSocket()
+    manager.connections['conn-reset'] = {
+        'socket': sock,
+        'state': ConnectionState.ESTABLISHED,
+        'target_ip': '192.168.2.20',
+        'target_port': 443,
+        'mode': 'socket',
+        'tls_enabled': False,
+        'last_activity': datetime.now(),
+    }
+
+    with patch.object(manager, '_cleanup_adb_listener') as cleanup:
+        manager._monitor_connection('conn-reset')
+
+    assert events[0]['reason'] == '对端已重置连接（收到 RST）'
+    assert events[0]['close_initiator'] == 'peer'
+    assert events[0]['close_signal'] == 'RST'
+    assert sock.closed is True
+    cleanup.assert_called_once()

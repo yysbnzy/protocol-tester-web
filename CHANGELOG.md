@@ -2,6 +2,25 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [v3.4.10] - 2026-12-03
+
+### 新增
+
+- **fatal Alert 的对端断连等待**：结构完整的 fatal TLS Alert 成功写入普通 TCP Socket 后，工具保持本地 Socket 并明确提示“等待对端主动断连”，不调用本地关闭接口，也不把发送成功伪装成车机已经断连
+- 连接关闭诊断增加 `close_initiator` 和 `close_signal`，区分对端 FIN 与 RST；发送接口返回 `fatal_alert_sent`、`awaiting_peer_close`、`peer_close_observed` 和具体关闭记录
+
+### 修复
+
+- 后台监控收到对端 FIN 后显式完成本地 Socket 收尾，再按既有所有权规则清理 ADB 临时监听及工具新增防火墙规则；对端 RST 使用独立原因，不再混入普通连接异常
+- 发送响应已经观察到对端关闭时，主页面立即撤销连接上下文、一键握手连接状态和模板可用状态；稍晚发生的关闭继续由两秒状态轮询处理，发送成功本身不会触发按钮失效
+
+### 测试
+
+- 后端全量：**248 通过 / 10 跳过**；Python 浏览器回归：**19 通过**；JavaScript 浏览器回归：**30 通过**
+- 使用真实本地 TCP Socket 模拟车机：先接收七字节 fatal Alert，再由车机端主动发送 FIN，验证工具此前不提前关闭、随后被动完成关闭收尾，并保留 `peer / FIN` 诊断
+- 覆盖 fatal／warning／`close_notify`／畸形 Alert 识别、发送失败不进入等待、后端确认 FIN 后按钮失效且前端不调用关闭接口；桌面与 390px 手机等待日志均正常显示，无控制台错误、HTTP 错误或页面横向溢出
+- 沙箱没有真实车机或 Android 设备；车机是否解析 Alert 并主动断连仍取决于目标服务实现，需在真实车机环境复测，ADB `nc` 不会代替 TLS 服务处理 Alert
+
 ## [v3.4.9] - 2026-12-02
 
 ### 新增

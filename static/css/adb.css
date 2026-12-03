@@ -133,6 +133,10 @@
     color: var(--text-secondary);
 }
 
+.adb-interface-address-details {
+    min-width: 0;
+}
+
 .adb-interface-address-text {
     min-width: 0;
     white-space: normal;
@@ -140,24 +144,18 @@
     word-break: break-word;
 }
 
-.adb-interface-copy {
-    min-width: 44px;
-    min-height: 30px;
-    padding: 3px 8px;
-    border: 1px solid var(--border-color);
-    border-radius: 4px;
-    background: var(--bg-card);
-    color: var(--protocol-doip);
-    font: 11px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
-    cursor: pointer;
+.adb-interface-network {
+    display: block;
+    margin-top: 1px;
+    color: var(--text-muted);
+    font-size: 10px;
+    overflow-wrap: anywhere;
 }
 
-.adb-interface-copy:hover,
-.adb-interface-copy:focus-visible {
-    border-color: var(--protocol-doip);
-    background: var(--bg-secondary);
-    outline: 2px solid var(--protocol-doip);
-    outline-offset: 1px;
+/* 可见外观由共享 .text-action-btn 提供，这里只保留地址行布局。 */
+.adb-interface-copy {
+    min-height: 30px;
+    white-space: nowrap;
 }
 
 .adb-copy-fallback {
@@ -595,6 +593,11 @@
 @media (max-width: 600px) {
     .adb-interface-copy {
         min-height: 44px;
+    }
+
+    .adb-interface-ipv6 .adb-interface-address-text {
+        display: inline-block;
+        max-width: 30ch;
     }
 
     .adb-modal-header,

@@ -17,15 +17,16 @@ def select_single_protocol(page, protocol):
 
 
 def test_simulate_builds_but_does_not_call_send(page, app_url):
-    page.goto(app_url)
-    page.wait_for_timeout(1000)
+    page.goto(app_url, wait_until='networkidle')
     select_single_protocol(page, 'TCP')
     page.locator('[data-testid="send-mode-select"]').select_option('simulate')
 
     sent = []
     page.route('**/api/scapy/send', lambda route: sent.append(route.request) or route.continue_())
     page.locator('[data-testid="send-btn"]').click()
-    page.wait_for_timeout(1000)
+    page.wait_for_function(
+        "document.querySelector('[data-testid=\"log-output\"]').value.includes('未实际发送')"
+    )
 
     log = page.locator('[data-testid="log-output"]').input_value()
     assert '未实际发送' in log
@@ -33,8 +34,7 @@ def test_simulate_builds_but_does_not_call_send(page, app_url):
 
 
 def test_raw_mode_is_passed_to_backend(page, app_url):
-    page.goto(app_url)
-    page.wait_for_timeout(1000)
+    page.goto(app_url, wait_until='networkidle')
     select_single_protocol(page, 'ARP')
     page.locator('[data-testid="send-mode-select"]').select_option('raw')
 
@@ -49,8 +49,11 @@ def test_raw_mode_is_passed_to_backend(page, app_url):
         ))
 
     page.route('**/api/scapy/send', fake_send)
-    page.locator('[data-testid="send-btn"]').click()
-    page.wait_for_timeout(1000)
+    with page.expect_response('**/api/scapy/send'):
+        page.locator('[data-testid="send-btn"]').click()
+    page.wait_for_function(
+        "document.querySelector('[data-testid=\"log-output\"]').value.includes('以太网')"
+    )
 
     assert len(bodies) == 1
     assert bodies[0]['mode'] == 'raw'
@@ -58,15 +61,16 @@ def test_raw_mode_is_passed_to_backend(page, app_url):
 
 
 def test_socket_arp_is_rejected_before_send(page, app_url):
-    page.goto(app_url)
-    page.wait_for_timeout(1000)
+    page.goto(app_url, wait_until='networkidle')
     select_single_protocol(page, 'ARP')
     page.locator('[data-testid="send-mode-select"]').select_option('socket')
 
     requests = []
     page.route('**/api/scapy/**', lambda route: requests.append(route.request) or route.continue_())
     page.locator('[data-testid="send-btn"]').click()
-    page.wait_for_timeout(500)
+    page.wait_for_function(
+        "document.querySelector('[data-testid=\"log-output\"]').value.includes('不支持 socket 模式')"
+    )
 
     log = page.locator('[data-testid="log-output"]').input_value()
     assert '不支持 socket 模式' in log

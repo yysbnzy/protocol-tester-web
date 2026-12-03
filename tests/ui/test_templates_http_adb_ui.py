@@ -646,7 +646,10 @@ def test_adb_interfaces_multiple_addresses_internal_scroll_and_equal_height(page
 
     subinterface = page.locator('[data-interface="eth0.10"]')
     assert subinterface.locator('.adb-interface-address-text').all_inner_texts() == [
-        'IPv4 192.168.30.20/24', 'IPv4 192.168.30.21/24'
+        'IPv4 192.168.30.20', 'IPv4 192.168.30.21'
+    ]
+    assert subinterface.locator('.adb-interface-network').all_inner_texts() == [
+        '子网掩码 255.255.255.0', '子网掩码 255.255.255.0'
     ]
     assert 'MAC 02:00:00:00:00:21' in subinterface.inner_text()
     assert 'IPv4 —' in page.locator('[data-interface="wlan0"]').inner_text()
@@ -670,3 +673,146 @@ def test_adb_interfaces_multiple_addresses_internal_scroll_and_equal_height(page
     page.evaluate("updateAdbStatus({connected: false})")
     assert 'ADB 连接后显示' in page.locator('#adbInterfaceList').inner_text()
     assert page.locator('.adb-interface-row').count() == 0
+
+
+def test_log_copy_order_exact_content_empty_state_and_clipboard_fallback(page, app_url):
+    """日志复制不改动原文；Clipboard API 不可用时走页面内复制兜底。"""
+    _open_app(page, app_url)
+    copy_button = page.locator('[data-testid="log-copy-btn"]')
+    assert copy_button.locator('..').locator('button').all_inner_texts() == [
+        '复制', '清空', '导出'
+    ]
+    page.evaluate("""() => {
+        window.copiedLogTexts = [];
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: {writeText: async text => { window.copiedLogTexts.push(text); }},
+        });
+    }""")
+    log = page.locator('[data-testid="log-output"]')
+    original = '[NIC] 已加载 11 个网卡\n[TLS] fatal Alert 已发送\n结束行：①②③\n'
+    log.evaluate('(element, value) => { element.value = value; }', original)
+    copy_button.click()
+    page.wait_for_function(
+        "document.querySelector('[data-testid=\"log-copy-btn\"]').textContent === '已复制'"
+    )
+    assert page.evaluate('window.copiedLogTexts') == [original]
+    assert log.input_value() == original
+    page.wait_for_function(
+        "document.querySelector('[data-testid=\"log-copy-btn\"]').textContent === '复制'",
+        timeout=3000,
+    )
+
+    log.evaluate('element => { element.value = ""; }')
+    copy_button.click()
+    page.wait_for_function(
+        "document.querySelector('[data-testid=\"log-copy-btn\"]').textContent === '无日志'"
+    )
+    assert page.evaluate('window.copiedLogTexts') == [original]
+    assert log.input_value() == ''
+    page.wait_for_function(
+        "document.querySelector('[data-testid=\"log-copy-btn\"]').textContent === '复制'",
+        timeout=3000,
+    )
+
+    fallback_text = '兜底复制第一行\n兜底复制第二行\n'
+    log.evaluate('(element, value) => { element.value = value; }', fallback_text)
+    page.evaluate("""() => {
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: {writeText: async () => { throw new Error('Permission denied'); }},
+        });
+        window.fallbackCopy = null;
+        document.execCommand = command => {
+            window.fallbackCopy = {
+                command,
+                text: document.activeElement ? document.activeElement.value : '',
+            };
+            return command === 'copy';
+        };
+    }""")
+    copy_button.click()
+    page.wait_for_function(
+        "document.querySelector('[data-testid=\"log-copy-btn\"]').textContent === '已复制'"
+    )
+    assert page.evaluate('window.fallbackCopy') == {
+        'command': 'copy', 'text': fallback_text
+    }
+    assert log.input_value() == fallback_text
+    assert page.locator('.adb-copy-fallback').count() == 0
+
+
+def test_adb_copy_uses_log_text_style_and_copies_only_ip_on_mobile(page, app_url):
+    """ADB 与日志共用无框文字样式，地址和网络信息分行且只复制纯 IP。"""
+    page.set_viewport_size({'width': 390, 'height': 844})
+    _open_app(page, app_url)
+    ipv6 = '240e:123:456:789a:1234:5678:9abc:def0'
+    page.evaluate("""({ipv6}) => {
+        window.copiedAdbAddresses = [];
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: {writeText: async text => { window.copiedAdbAddresses.push(text); }},
+        });
+        renderAdbInterfaces([{
+            name: 'wlan0', mac: 'aa:bb:cc:dd:ee:ff',
+            ipv4: ['10.187.233.167/24'], ipv6: [`${ipv6}/64`],
+        }, {
+            name: 'eth0', mac: '02:00:00:00:00:01', ipv4: [], ipv6: [],
+        }]);
+    }""", {'ipv6': ipv6})
+    row = page.locator('[data-interface="wlan0"]')
+    assert row.locator('.adb-interface-address-text').all_inner_texts() == [
+        'IPv4 10.187.233.167', f'IPv6 {ipv6}'
+    ]
+    assert row.locator('.adb-interface-network').all_inner_texts() == [
+        '子网掩码 255.255.255.0', '前缀长度 64'
+    ]
+    assert row.locator('.adb-interface-copy').evaluate_all(
+        'buttons => buttons.map(button => button.dataset.copyAddress)'
+    ) == ['10.187.233.167', ipv6]
+    assert page.locator('[data-interface="eth0"] .adb-interface-copy').count() == 0
+
+    styles = page.evaluate("""() => {
+        const properties = [
+            'borderTopStyle', 'borderTopWidth', 'backgroundColor', 'color',
+            'fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'padding',
+        ];
+        const read = element => Object.fromEntries(properties.map(
+            property => [property, getComputedStyle(element)[property]]
+        ));
+        return {
+            log: read(document.querySelector('[data-testid="log-clear-btn"]')),
+            adb: read(document.querySelector('.adb-interface-copy')),
+        };
+    }""")
+    assert styles['adb'] == styles['log']
+    assert styles['adb']['borderTopStyle'] == 'none'
+    assert styles['adb']['borderTopWidth'] == '0px'
+    assert styles['adb']['backgroundColor'] == 'rgba(0, 0, 0, 0)'
+
+    layout = page.evaluate("""() => {
+        const text = document.querySelectorAll('.adb-interface-address-text')[1];
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        const list = document.getElementById('adbInterfaceList');
+        return {
+            ipv6Lines: range.getClientRects().length,
+            listWidth: list.clientWidth,
+            listScrollWidth: list.scrollWidth,
+            pageWidth: document.documentElement.clientWidth,
+            pageScrollWidth: document.documentElement.scrollWidth,
+            copyHeights: [...document.querySelectorAll(
+                '.adb-interface-copy, [data-testid="log-copy-btn"]'
+            )].map(button => button.getBoundingClientRect().height),
+        };
+    }""")
+    assert layout['ipv6Lines'] > 1
+    assert layout['listScrollWidth'] <= layout['listWidth']
+    assert layout['pageScrollWidth'] <= layout['pageWidth']
+    assert all(height >= 44 for height in layout['copyHeights'])
+
+    copy_buttons = row.locator('.adb-interface-copy')
+    copy_buttons.nth(0).click()
+    copy_buttons.nth(1).click()
+    page.wait_for_function('window.copiedAdbAddresses.length === 2')
+    assert page.evaluate('window.copiedAdbAddresses') == ['10.187.233.167', ipv6]

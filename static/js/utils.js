@@ -94,6 +94,48 @@
             return nic ? nic.mac : null;
         }
 
+        async function copyTextToClipboard(text) {
+            if (navigator.clipboard?.writeText) {
+                try {
+                    await navigator.clipboard.writeText(text);
+                    return;
+                } catch (_) {
+                    // 非安全上下文或权限拒绝时继续使用页面内复制兜底。
+                }
+            }
+            const textarea = document.createElement('textarea');
+            textarea.value = text;
+            textarea.setAttribute('readonly', '');
+            textarea.className = 'adb-copy-fallback';
+            document.body.appendChild(textarea);
+            textarea.focus({ preventScroll: true });
+            textarea.select();
+            const copied = document.execCommand('copy');
+            textarea.remove();
+            if (!copied) throw new Error('浏览器未允许剪贴板访问');
+        }
+
+        async function copyLog(button) {
+            const log = document.getElementById('logOutput');
+            clearTimeout(button._copyResetTimer);
+            if (!log || !log.value) {
+                button.textContent = '无日志';
+                if (typeof showToast === 'function') showToast('当前没有可复制的日志', 1800);
+                button._copyResetTimer = setTimeout(() => { button.textContent = '复制'; }, 1600);
+                return;
+            }
+            try {
+                await copyTextToClipboard(log.value);
+                button.textContent = '已复制';
+                if (typeof showToast === 'function') showToast('已复制全部日志', 1800);
+            } catch (error) {
+                button.textContent = '复制失败';
+                if (typeof showToast === 'function') showToast(`日志复制失败：${error.message}`, 2500);
+            } finally {
+                button._copyResetTimer = setTimeout(() => { button.textContent = '复制'; }, 1600);
+            }
+        }
+
         function exportLog() {
             const log = document.getElementById('logOutput');
             if (!log || !log.value) {

@@ -815,6 +815,29 @@ body {
 }
 
 /* ===== æ¥å¿åºå ===== */
+/* 日志操作与 ADB 地址复制共用纯文字按钮样式，不显示独立按钮边框。 */
+.text-action-btn {
+    min-width: 44px;
+    padding: 3px 10px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: #2196f3;
+    font: 11px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+    cursor: pointer;
+    transition: background-color 0.15s, color 0.15s;
+}
+
+.text-action-btn:hover {
+    border-color: transparent;
+    background: var(--bg-secondary);
+}
+
+.text-action-btn:focus-visible {
+    outline: 2px solid #2196f3;
+    outline-offset: 1px;
+}
+
 #logOutput {
     width: 100%;
     height: 100%;

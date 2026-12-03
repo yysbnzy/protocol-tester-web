@@ -2,7 +2,7 @@ const { test, expect } = require('@playwright/test');
 
 test.describe('Protocol Tester Web UI', () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto('/');
+    await page.goto('/', { waitUntil: 'networkidle' });
     await page.waitForSelector('[data-testid="nic-select"]', { timeout: 10000 });
   });
 
@@ -136,7 +136,10 @@ test.describe('Protocol Tester Web UI', () => {
   });
 
   // 20. 日志操作按钮
-  test('log buttons exist', async ({ page }) => {
+  test('log buttons exist in copy, clear and export order', async ({ page }) => {
+    const actions = page.locator('[data-testid="log-copy-btn"]').locator('..');
+    await expect(actions.locator('button')).toHaveText(['复制', '清空', '导出']);
+    await expect(page.locator('[data-testid="log-copy-btn"]')).toBeVisible();
     await expect(page.locator('[data-testid="log-clear-btn"]')).toBeVisible();
     await expect(page.locator('[data-testid="log-export-btn"]')).toBeVisible();
   });
@@ -430,7 +433,10 @@ test.describe('Protocol Tester Web UI', () => {
       syncAdbPanelHeight();
     }, interfaces);
     await expect(page.locator('[data-interface="eth0.10"] .adb-interface-address-text')).toHaveText([
-      'IPv4 192.168.30.20/24', 'IPv4 192.168.30.21/24',
+      'IPv4 192.168.30.20', 'IPv4 192.168.30.21',
+    ]);
+    await expect(page.locator('[data-interface="eth0.10"] .adb-interface-network')).toHaveText([
+      '子网掩码 255.255.255.0', '子网掩码 255.255.255.0',
     ]);
     await expect(page.locator('[data-interface="wlan0"]')).toContainText('IPv4 —');
     const dimensions = await page.evaluate(() => {
@@ -471,8 +477,10 @@ test.describe('Protocol Tester Web UI', () => {
     const row = page.locator('[data-interface="wlan0"]');
     const firstAddress = row.locator('.adb-interface-address-text').first();
     const copyButton = row.locator('.adb-interface-copy').first();
-    await expect(firstAddress).toHaveText(`IPv4 10.187.233.167/24`);
-    await expect(row.locator('.adb-interface-address-text').nth(1)).toHaveText(`IPv6 ${address}`);
+    await expect(firstAddress).toHaveText('IPv4 10.187.233.167');
+    await expect(row.locator('.adb-interface-network').first()).toHaveText('子网掩码 255.255.255.0');
+    await expect(row.locator('.adb-interface-address-text').nth(1)).toHaveText(`IPv6 ${address.split('/')[0]}`);
+    await expect(row.locator('.adb-interface-network').nth(1)).toHaveText('前缀长度 64');
     await expect(copyButton).toHaveText('复制');
 
     const beforeCopy = await row.evaluate(element => {
@@ -499,7 +507,7 @@ test.describe('Protocol Tester Web UI', () => {
 
     await row.locator('.adb-interface-copy').nth(1).click();
     await expect(row.locator('.adb-interface-copy').nth(1)).toHaveText('已复制');
-    expect(await page.evaluate(() => window.copiedAdbAddress)).toBe(address);
+    expect(await page.evaluate(() => window.copiedAdbAddress)).toBe(address.split('/')[0]);
     await expect(row.locator('.adb-interface-copy').nth(1)).toHaveText('复制', { timeout: 3000 });
   });
 });

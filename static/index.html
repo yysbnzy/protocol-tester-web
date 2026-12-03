@@ -170,8 +170,9 @@
                 <div class="panel-header" style="display: flex; justify-content: space-between; align-items: center;">
                     <span>日志</span>
                     <div class="panel-actions">
-                        <button class="mini-btn" onclick="clearLog()" data-testid="log-clear-btn" class="btn-ghost" style="border: none; color: #2196f3; background: transparent;">清空</button>
-                        <button class="mini-btn" onclick="exportLog()" data-testid="log-export-btn" class="btn-ghost" style="border: none; color: #2196f3; background: transparent;">导出</button>
+                        <button type="button" class="mini-btn text-action-btn" onclick="copyLog(this)" data-testid="log-copy-btn" aria-label="复制全部日志">复制</button>
+                        <button type="button" class="mini-btn text-action-btn" onclick="clearLog()" data-testid="log-clear-btn">清空</button>
+                        <button type="button" class="mini-btn text-action-btn" onclick="exportLog()" data-testid="log-export-btn">导出</button>
                     </div>
                 </div>
                 <div class="panel-body">

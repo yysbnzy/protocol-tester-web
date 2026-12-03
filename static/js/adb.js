@@ -31,27 +31,8 @@ function clearAdbInterfaces(message = 'ADB 连接后显示 wlan*／eth* 接口')
 
 async function copyAdbInterfaceAddress(address, button) {
     clearTimeout(button._copyResetTimer);
-    let copied = false;
     try {
-        if (navigator.clipboard?.writeText) {
-            try {
-                await navigator.clipboard.writeText(address);
-                copied = true;
-            } catch (_) {
-                // 非安全上下文或权限拒绝时继续使用页面内复制兜底。
-            }
-        }
-        if (!copied) {
-            const textarea = document.createElement('textarea');
-            textarea.value = address;
-            textarea.setAttribute('readonly', '');
-            textarea.className = 'adb-copy-fallback';
-            document.body.appendChild(textarea);
-            textarea.select();
-            copied = document.execCommand('copy');
-            textarea.remove();
-            if (!copied) throw new Error('浏览器未允许剪贴板访问');
-        }
+        await copyTextToClipboard(address);
         button.textContent = '已复制';
         if (typeof showToast === 'function') showToast(`已复制地址：${address}`, 1800);
     } catch (error) {
@@ -62,6 +43,24 @@ async function copyAdbInterfaceAddress(address, button) {
             button.textContent = '复制';
         }, 1600);
     }
+}
+
+function splitAdbInterfaceAddress(address, family) {
+    const separator = address.lastIndexOf('/');
+    if (separator < 0) return { ip: address, network: '' };
+    const ip = address.slice(0, separator);
+    const prefixText = address.slice(separator + 1);
+    const prefix = Number(prefixText);
+    if (!/^\d+$/.test(prefixText) || !Number.isInteger(prefix)) {
+        return { ip: address, network: '' };
+    }
+    let network = `前缀长度 ${prefix}`;
+    if (family === 'IPv4' && prefix >= 0 && prefix <= 32) {
+        const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+        const octets = [24, 16, 8, 0].map(shift => (mask >>> shift) & 0xff);
+        network = `子网掩码 ${octets.join('.')}`;
+    }
+    return { ip, network };
 }
 
 function renderAdbInterfaces(interfaces = [], error = '') {
@@ -96,23 +95,35 @@ function renderAdbInterfaces(interfaces = [], error = '') {
         ];
         if (!addresses.length) addresses.push({ family: 'IPv4', address: '—' });
         addresses.forEach(({ family, address }) => {
+            const { ip, network } = splitAdbInterfaceAddress(address, family);
             const line = document.createElement('div');
             line.className = `adb-interface-address adb-interface-${family.toLowerCase()}`;
+            const details = document.createElement('div');
+            details.className = 'adb-interface-address-details';
             const text = document.createElement('span');
             text.className = 'adb-interface-address-text';
-            text.textContent = `${family} ${address}`;
-            line.appendChild(text);
+            text.textContent = `${family} ${ip}`;
+            details.appendChild(text);
+            if (network) {
+                const networkText = document.createElement('span');
+                networkText.className = 'adb-interface-network';
+                networkText.dataset.family = family.toLowerCase();
+                networkText.dataset.prefix = address.slice(address.lastIndexOf('/') + 1);
+                networkText.textContent = network;
+                details.appendChild(networkText);
+            }
+            line.appendChild(details);
             if (address !== '—') {
                 const copyButton = document.createElement('button');
                 copyButton.type = 'button';
-                copyButton.className = 'adb-interface-copy';
+                copyButton.className = 'adb-interface-copy mini-btn text-action-btn';
                 copyButton.textContent = '复制';
-                copyButton.dataset.copyAddress = address;
+                copyButton.dataset.copyAddress = ip;
                 copyButton.setAttribute(
-                    'aria-label', `复制 ${item.name} 的 ${family} 地址 ${address}`
+                    'aria-label', `复制 ${item.name} 的 ${family} 地址 ${ip}`
                 );
                 copyButton.addEventListener('click', () => {
-                    copyAdbInterfaceAddress(address, copyButton);
+                    copyAdbInterfaceAddress(ip, copyButton);
                 });
                 line.appendChild(copyButton);
             }

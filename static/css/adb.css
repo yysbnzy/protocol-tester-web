@@ -133,10 +133,6 @@
     color: var(--text-secondary);
 }
 
-.adb-interface-address-details {
-    min-width: 0;
-}
-
 .adb-interface-address-text {
     min-width: 0;
     white-space: normal;
@@ -145,10 +141,23 @@
 }
 
 .adb-interface-network {
-    display: block;
-    margin-top: 1px;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    padding: 1px 0 3px 8px;
     color: var(--text-muted);
     font-size: 10px;
+}
+
+.adb-interface-network-label {
+    white-space: nowrap;
+}
+
+.adb-interface-network-value {
+    min-width: 0;
+    text-align: right;
     overflow-wrap: anywhere;
 }
 

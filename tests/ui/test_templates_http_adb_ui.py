@@ -648,9 +648,18 @@ def test_adb_interfaces_multiple_addresses_internal_scroll_and_equal_height(page
     assert subinterface.locator('.adb-interface-address-text').all_inner_texts() == [
         'IPv4 192.168.30.20', 'IPv4 192.168.30.21'
     ]
-    assert subinterface.locator('.adb-interface-network').all_inner_texts() == [
-        '子网掩码 255.255.255.0', '子网掩码 255.255.255.0'
+    assert subinterface.locator('.adb-interface-network-label').all_inner_texts() == [
+        '子网掩码', '子网掩码'
     ]
+    assert subinterface.locator('.adb-interface-network-value').all_inner_texts() == [
+        '255.255.255.0', '255.255.255.0'
+    ]
+    assert subinterface.locator(
+        '.adb-interface-ipv4 + .adb-interface-network'
+    ).count() == 2
+    assert subinterface.locator(
+        '.adb-interface-address .adb-interface-network'
+    ).count() == 0
     assert 'MAC 02:00:00:00:00:21' in subinterface.inner_text()
     assert 'IPv4 —' in page.locator('[data-interface="wlan0"]').inner_text()
     dimensions = page.evaluate("""() => {
@@ -764,9 +773,15 @@ def test_adb_copy_uses_log_text_style_and_copies_only_ip_on_mobile(page, app_url
     assert row.locator('.adb-interface-address-text').all_inner_texts() == [
         'IPv4 10.187.233.167', f'IPv6 {ipv6}'
     ]
-    assert row.locator('.adb-interface-network').all_inner_texts() == [
-        '子网掩码 255.255.255.0', '前缀长度 64'
+    assert row.locator('.adb-interface-network-label').all_inner_texts() == [
+        '子网掩码', '前缀长度'
     ]
+    assert row.locator('.adb-interface-network-value').all_inner_texts() == [
+        '255.255.255.0', '64'
+    ]
+    assert row.locator('.adb-interface-ipv4 + .adb-interface-network').count() == 1
+    assert row.locator('.adb-interface-ipv6 + .adb-interface-network').count() == 1
+    assert row.locator('.adb-interface-address .adb-interface-network').count() == 0
     assert row.locator('.adb-interface-copy').evaluate_all(
         'buttons => buttons.map(button => button.dataset.copyAddress)'
     ) == ['10.187.233.167', ipv6]

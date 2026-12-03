@@ -435,9 +435,13 @@ test.describe('Protocol Tester Web UI', () => {
     await expect(page.locator('[data-interface="eth0.10"] .adb-interface-address-text')).toHaveText([
       'IPv4 192.168.30.20', 'IPv4 192.168.30.21',
     ]);
-    await expect(page.locator('[data-interface="eth0.10"] .adb-interface-network')).toHaveText([
-      '子网掩码 255.255.255.0', '子网掩码 255.255.255.0',
+    await expect(page.locator('[data-interface="eth0.10"] .adb-interface-network-label')).toHaveText([
+      '子网掩码', '子网掩码',
     ]);
+    await expect(page.locator('[data-interface="eth0.10"] .adb-interface-network-value')).toHaveText([
+      '255.255.255.0', '255.255.255.0',
+    ]);
+    await expect(page.locator('[data-interface="eth0.10"] .adb-interface-address .adb-interface-network')).toHaveCount(0);
     await expect(page.locator('[data-interface="wlan0"]')).toContainText('IPv4 —');
     const dimensions = await page.evaluate(() => {
       syncAdbPanelHeight();
@@ -478,9 +482,12 @@ test.describe('Protocol Tester Web UI', () => {
     const firstAddress = row.locator('.adb-interface-address-text').first();
     const copyButton = row.locator('.adb-interface-copy').first();
     await expect(firstAddress).toHaveText('IPv4 10.187.233.167');
-    await expect(row.locator('.adb-interface-network').first()).toHaveText('子网掩码 255.255.255.0');
+    await expect(row.locator('.adb-interface-network-label').first()).toHaveText('子网掩码');
+    await expect(row.locator('.adb-interface-network-value').first()).toHaveText('255.255.255.0');
     await expect(row.locator('.adb-interface-address-text').nth(1)).toHaveText(`IPv6 ${address.split('/')[0]}`);
-    await expect(row.locator('.adb-interface-network').nth(1)).toHaveText('前缀长度 64');
+    await expect(row.locator('.adb-interface-network-label').nth(1)).toHaveText('前缀长度');
+    await expect(row.locator('.adb-interface-network-value').nth(1)).toHaveText('64');
+    await expect(row.locator('.adb-interface-address .adb-interface-network')).toHaveCount(0);
     await expect(copyButton).toHaveText('复制');
 
     const beforeCopy = await row.evaluate(element => {

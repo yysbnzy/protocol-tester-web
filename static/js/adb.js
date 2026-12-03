@@ -98,21 +98,10 @@ function renderAdbInterfaces(interfaces = [], error = '') {
             const { ip, network } = splitAdbInterfaceAddress(address, family);
             const line = document.createElement('div');
             line.className = `adb-interface-address adb-interface-${family.toLowerCase()}`;
-            const details = document.createElement('div');
-            details.className = 'adb-interface-address-details';
             const text = document.createElement('span');
             text.className = 'adb-interface-address-text';
             text.textContent = `${family} ${ip}`;
-            details.appendChild(text);
-            if (network) {
-                const networkText = document.createElement('span');
-                networkText.className = 'adb-interface-network';
-                networkText.dataset.family = family.toLowerCase();
-                networkText.dataset.prefix = address.slice(address.lastIndexOf('/') + 1);
-                networkText.textContent = network;
-                details.appendChild(networkText);
-            }
-            line.appendChild(details);
+            line.appendChild(text);
             if (address !== '—') {
                 const copyButton = document.createElement('button');
                 copyButton.type = 'button';
@@ -128,6 +117,21 @@ function renderAdbInterfaces(interfaces = [], error = '') {
                 line.appendChild(copyButton);
             }
             row.appendChild(line);
+            if (network) {
+                const separator = network.indexOf(' ');
+                const networkLine = document.createElement('div');
+                networkLine.className = 'adb-interface-network';
+                networkLine.dataset.family = family.toLowerCase();
+                networkLine.dataset.prefix = address.slice(address.lastIndexOf('/') + 1);
+                const networkLabel = document.createElement('span');
+                networkLabel.className = 'adb-interface-network-label';
+                networkLabel.textContent = network.slice(0, separator);
+                const networkValue = document.createElement('span');
+                networkValue.className = 'adb-interface-network-value';
+                networkValue.textContent = network.slice(separator + 1);
+                networkLine.append(networkLabel, networkValue);
+                row.appendChild(networkLine);
+            }
         });
         list.appendChild(row);
     });
